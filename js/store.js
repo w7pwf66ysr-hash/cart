@@ -10,6 +10,8 @@ export const configPadrao = () => ({
   googleClientId: '',
   brapiToken: '',
   intervaloMin: 30,
+  brapiLimiteMensal: 1000,  // plano gratuito: 1.000 requisições/mês
+  atualizarForaPregao: false,
   // Classes padrão (método KRAKEN: % ideal por classe → subclasse → ativo)
   classes: [
     { id: 'acoes', nome: 'Ações', meta: 0.35, subclasses: ['Bancos', 'Energia', 'Saneamento', 'Seguros', 'Commodities', 'Agronegócio', 'Telecomunicações', 'Consumo', 'Outros'].map(sub) },
@@ -54,6 +56,7 @@ export const estadoVazio = () => ({
   snapshots: {},     // 'YYYY-MM-DD' -> { patrimonio, custo, ganhoRealizadoAcum, ibov }
   indices: { cdi: {}, ipca: {}, atualizadoEm: null, origem: null },
   ultimaAtualizacao: null,
+  usoBrapi: { mes: null, req: 0, dia: null, reqDia: 0 },
   baseDividendos: [],
   log: [],
   importacoes: [],   // { id, arquivo, ts, qtdOperacoes, operacoes:[ids], ativosCriados:[tickers] }

@@ -1,5 +1,5 @@
 // Service worker: guarda os arquivos do app para funcionar offline
-const VERSAO = 'carteira-v1.1.2';
+const VERSAO = 'carteira-v1.1.3';
 const ARQUIVOS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/store.js', 'js/util.js', 'js/calc.js', 'js/api.js', 'js/drive.js',

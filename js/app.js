@@ -3,7 +3,7 @@ import * as store from './store.js';
 import * as drive from './drive.js';
 import * as api from './api.js';
 import { resumo, snapshotHoje, posicoes } from './calc.js';
-import { hojeISO, fmtDataHora, addDias, fmtBRL, parseNum, esc, uid } from './util.js';
+import { hojeISO, fmtDataHora, addDias, fmtBRL, parseNum, esc, uid, isoOf } from './util.js';
 import { ICONES, destruirGraficos, toast, abrirFolha, folhaAberta } from './ui.js';
 import { telaInicio, telaCarteira, telaProventos, telaAlocacao, telaMais, telaIR, telaHistorico, telaLancamentos } from './screens.js';
 import { initForms, menuNovo, detalheAtivo, detalheRF, formProvento, detalheIRMes, formOperacao, formBase } from './forms.js';
@@ -111,6 +111,56 @@ function gravarSnapshot(ibov) {
   store.mutate((x) => { x.snapshots[hoje] = snap; }, null, { silencioso: true });
 }
 
+// ---- Cota da brapi (plano gratuito: 1.000 requisições/mês, 1 por vez)
+function usoAtual(s) {
+  const hoje = hojeISO();
+  const u = s.usoBrapi || {};
+  return { mes: hoje.slice(0, 7), dia: hoje, req: u.mes === hoje.slice(0, 7) ? u.req || 0 : 0, reqDia: u.dia === hoje ? u.reqDia || 0 : 0 };
+}
+export function resumoUsoBrapi() {
+  const s = store.get();
+  const u = usoAtual(s);
+  return { ...u, limite: s.config.brapiLimiteMensal || 1000 };
+}
+function registrarUso(n) {
+  if (!n) return;
+  store.mutate((x) => {
+    const u = usoAtual(x);
+    x.usoBrapi = { mes: u.mes, req: u.req + n, dia: u.dia, reqDia: u.reqDia + n };
+  }, null, { silencioso: true });
+}
+const pregaoAberto = (d = new Date()) => {
+  const w = d.getDay();
+  const m = d.getHours() * 60 + d.getMinutes();
+  return w !== 0 && w !== 6 && m >= 600 && m <= 1110; // 10:00–18:30
+};
+function ultimoFechamento() {
+  const d = new Date();
+  d.setSeconds(0, 0);
+  const fech = new Date(d); fech.setHours(18, 30, 0, 0);
+  if (d < fech) fech.setDate(fech.getDate() - 1);
+  while (fech.getDay() === 0 || fech.getDay() === 6) fech.setDate(fech.getDate() - 1);
+  return fech.getTime();
+}
+function precisaIbov(s) {
+  const ts = s.cotacoes['^BVSP']?.ts;
+  return !ts || hojeISO() !== isoOf(new Date(ts)) || pregaoAberto();
+}
+/** Decide se a atualização automática pode gastar requisições agora */
+function podeAutoAtualizar(s, n) {
+  if (!s.config.brapiToken || !n) return false;
+  const u = usoAtual(s);
+  const limite = s.config.brapiLimiteMensal || 1000;
+  const restante = limite - u.req;
+  if (restante < n) return false;
+  if (!s.config.atualizarForaPregao && !pregaoAberto() && (s.ultimaAtualizacao || 0) >= ultimoFechamento()) return false;
+  const hoje = new Date();
+  const diasRest = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0).getDate() - hoje.getDate() + 1;
+  const cotaDia = (limite - (u.req - u.reqDia)) / diasRest;
+  if (u.reqDia > 0 && u.reqDia + n > cotaDia) return false;
+  return true;
+}
+
 export async function atualizar(manual = false) {
   if (atualizando) return;
   if (!navigator.onLine) { if (manual) toast('Sem internet'); return; }
@@ -124,7 +174,11 @@ export async function atualizar(manual = false) {
     if (tickers.length) {
       if (!s.config.brapiToken) ultimoErroCotacao = 'Token da brapi não configurado.';
       else {
-        const r = await api.cotacoes([...tickers, '^BVSP'], s.config.brapiToken);
+        const lista = precisaIbov(s) ? [...tickers, '^BVSP'] : tickers;
+        const u = resumoUsoBrapi();
+        if (manual && u.limite - u.req < lista.length) toast(`Atenção: restam ~${Math.max(0, u.limite - u.req)} requisições da brapi neste mês`, 4000);
+        const r = await api.cotacoes(lista, s.config.brapiToken);
+        registrarUso(r.requisicoes);
         ok = r.ok;
         const erros = Object.entries(r.erros).filter(([t]) => t !== '^BVSP');
         if (r.interrompido) ultimoErroCotacao = r.interrompido;
@@ -152,7 +206,8 @@ export async function buscarCotacao(t) {
   const s = store.get();
   if (!s.config.brapiToken || !navigator.onLine) return;
   try {
-    const q = await api.cotacao(t, s.config.brapiToken);
+    const c = { n: 0 };
+    const q = await api.cotacao(t, s.config.brapiToken, c).finally(() => registrarUso(c.n));
     store.mutate((x) => {
       x.cotacoes[t] = q;
       if (x.ativos[t] && !x.ativos[t].nome) x.ativos[t].nome = q.nome;
@@ -187,7 +242,9 @@ export async function atualizarIndices(manual = false) {
 function verificarAtualizacao() {
   const s = store.get();
   const intervalo = (s.config.intervaloMin || 30) * 60000;
-  if (Date.now() - (s.ultimaAtualizacao || 0) >= intervalo) atualizar(false);
+  if (Date.now() - (s.ultimaAtualizacao || 0) < intervalo) return;
+  const n = tickersParaAtualizar(s).length + (precisaIbov(s) ? 1 : 0);
+  if (podeAutoAtualizar(s, n)) atualizar(false);
 }
 
 // ---------------------------------------------------------------- Google Drive
@@ -325,7 +382,7 @@ function iniciar() {
   store.load();
   if (localStorage.getItem('carteira.oculto')) document.body.classList.add('oculto-valor');
   if (drive.capturarRetornoRedirect()) { drive.marcarAutorizado(); setTimeout(() => toast('Conectado ao Google Drive'), 300); }
-  const appCtx = { buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
+  const appCtx = { resumoUsoBrapi, buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
   initForms(appCtx);
   initConfig(appCtx);
   initImportar(appCtx);

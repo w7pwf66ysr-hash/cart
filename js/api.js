@@ -18,16 +18,33 @@ async function fetchTimeout(url, opts = {}, ms = 15000) {
   }
 }
 
-export async function cotacao(ticker, token) {
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function requisitarCotacao(ticker, token) {
   const url = `${BRAPI}${encodeURIComponent(ticker)}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-  let r;
   try {
-    r = await fetchTimeout(url);
+    return await fetchTimeout(url);
   } catch (e) {
     throw new ErroApi('Sem conexão com a brapi', 'rede');
   }
+}
+
+/** Busca 1 cotação. Em 429 (muitas requisições ao mesmo tempo), espera o Retry-After e tenta mais uma vez. */
+export async function cotacao(ticker, token, contador = null) {
+  let r = await requisitarCotacao(ticker, token);
+  if (contador) contador.n++;
+  if (r.status === 429) {
+    const restante = Number(r.headers.get('RateLimit-Remaining'));
+    if (r.headers.get('RateLimit-Remaining') != null && restante <= 0) throw new ErroApi('Limite mensal de requisições da brapi atingido', 'limite');
+    const ra = Number(r.headers.get('Retry-After'));
+    await espera(Math.min(15, isFinite(ra) && ra > 0 ? ra : 3) * 1000);
+    r = await requisitarCotacao(ticker, token);
+    if (contador) contador.n++;
+    if (r.status === 429) throw new ErroApi('A brapi pediu para esperar (muitas requisições seguidas). Tente de novo em alguns minutos.', 'limite');
+  }
   if (r.status === 401) throw new ErroApi('Token da brapi inválido ou ausente', 'token');
-  if (r.status === 402 || r.status === 429) throw new ErroApi('Limite de requisições da brapi atingido', 'limite');
+  if (r.status === 402) throw new ErroApi('Recurso não disponível no plano da brapi ou cota mensal esgotada', 'limite');
+  if (r.status === 403) throw new ErroApi(`Ticker ${ticker} não disponível no seu plano da brapi`, 'ticker');
   if (r.status === 404) throw new ErroApi(`Ticker ${ticker} não encontrado`, 'ticker');
   if (!r.ok) throw new ErroApi(`Erro ${r.status} na brapi`, 'http');
   const j = await r.json();
@@ -41,28 +58,27 @@ export async function cotacao(ticker, token) {
   };
 }
 
-/** Atualiza várias cotações (1 ticker por requisição no plano gratuito) */
+/**
+ * Atualiza várias cotações, UMA POR VEZ (o plano gratuito da brapi aceita 1 requisição simultânea
+ * e 1 ticker por requisição). Retorna também quantas requisições foram feitas.
+ */
 export async function cotacoes(tickers, token, onProgresso) {
   const ok = {};
   const erros = {};
-  const fila = [...tickers];
-  let feitos = 0;
-  let interromper = null;
-  async function worker() {
-    while (fila.length && !interromper) {
-      const t = fila.shift();
-      try {
-        ok[t] = await cotacao(t, token);
-      } catch (e) {
-        erros[t] = e.message;
-        if (e.codigo === 'token' || e.codigo === 'limite' || e.codigo === 'rede') interromper = e;
-      }
-      feitos++;
-      onProgresso?.(feitos, tickers.length);
+  const contador = { n: 0 };
+  let interrompido = null;
+  for (let i = 0; i < tickers.length; i++) {
+    const t = tickers[i];
+    try {
+      ok[t] = await cotacao(t, token, contador);
+    } catch (e) {
+      erros[t] = e.message;
+      if (e.codigo === 'token' || e.codigo === 'limite' || e.codigo === 'rede') { interrompido = e.message; break; }
     }
+    onProgresso?.(i + 1, tickers.length);
+    if (i < tickers.length - 1) await espera(400);
   }
-  await Promise.all([worker(), worker(), worker()]);
-  return { ok, erros, interrompido: interromper?.message || null };
+  return { ok, erros, interrompido, requisicoes: contador.n };
 }
 
 const brData = (iso) => iso.split('-').reverse().join('/');

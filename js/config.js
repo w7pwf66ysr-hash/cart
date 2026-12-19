@@ -45,7 +45,11 @@ export function telaConfig() {
 
   <div class="secao-titulo">Cotações (brapi.dev)</div>
   <div class="card" id="cfgBrapi">
-    <div class="campo"><label>Token da brapi</label><input name="brapiToken" type="password" value="${esc(c.brapiToken)}" autocomplete="off" placeholder="cole aqui o seu token"><div class="ajuda">Gerado em brapi.dev/dashboard. Plano gratuito: 15.000 requisições/mês, 1 ticker por requisição, atraso de ~30 min.</div></div>
+    <div class="campo"><label>Token da brapi</label><input name="brapiToken" type="password" value="${esc(c.brapiToken)}" autocomplete="off" placeholder="cole aqui o seu token"><div class="ajuda">Gerado em brapi.dev/dashboard. Plano gratuito: 1.000 requisições/mês, 1 ticker e 1 requisição por vez, atraso de ~30 min.</div></div>
+    ${(() => { const u = app.resumoUsoBrapi(); return `<div class="kv"><span>Usadas neste mês (contadas pelo app)</span><span>${u.req} de ${u.limite} · hoje ${u.reqDia}</span></div>`; })()}
+    <div class="campo" style="margin-top:10px"><label>Limite mensal de requisições do seu plano</label><input name="brapiLimiteMensal" inputmode="numeric" value="${c.brapiLimiteMensal || 1000}"><div class="ajuda">A atualização automática divide o que sobra do mês pelos dias restantes, para não esgotar a cota. O botão de atualizar no topo sempre funciona.</div></div>
+    <label class="check"><input type="checkbox" name="atualizarForaPregao" ${c.atualizarForaPregao ? 'checked' : ''}> Atualizar automaticamente também fora do pregão</label>
+    <div class="ajuda" style="margin:-6px 0 10px">Desligado: fora do horário da B3 (dias úteis, 10h–18h30) o app atualiza só uma vez após o fechamento, porque os preços não mudam.</div>
     <div class="campo"><label>Atualizar cotações a cada (minutos)</label><input name="intervaloMin" inputmode="numeric" value="${c.intervaloMin}"><div class="ajuda">Ao abrir o app e ao voltar para ele, o app confere se esse tempo já passou desde a última atualização (${fmtDataHora(s.ultimaAtualizacao)}).</div></div>
     <div class="botoes"><button class="btn sec" data-c="salvarBrapi">Salvar</button><button class="btn" data-c="atualizar">Atualizar agora</button></div>
   </div>
@@ -159,8 +163,11 @@ export function telaConfig() {
         } else if (cmd === 'salvarBrapi') {
           const tok = v('cfgBrapi', 'brapiToken').trim();
           const iv = Math.max(5, Math.round(parseNum(v('cfgBrapi', 'intervaloMin')) || 30));
-          const antes = { intervaloMin: store.get().config.intervaloMin };
-          store.mutate((x) => { x.config.brapiToken = tok; x.config.intervaloMin = iv; }, logCfg('Configuração de cotações alterada', antes, { intervaloMin: iv }));
+          const lim = Math.max(1, Math.round(parseNum(v('cfgBrapi', 'brapiLimiteMensal')) || 1000));
+          const fora = raiz.querySelector('#cfgBrapi [name="atualizarForaPregao"]').checked;
+          const cc = store.get().config;
+          const antes = { intervaloMin: cc.intervaloMin, brapiLimiteMensal: cc.brapiLimiteMensal, atualizarForaPregao: cc.atualizarForaPregao };
+          store.mutate((x) => { x.config.brapiToken = tok; x.config.intervaloMin = iv; x.config.brapiLimiteMensal = lim; x.config.atualizarForaPregao = fora; }, logCfg('Configuração de cotações alterada', antes, { intervaloMin: iv, brapiLimiteMensal: lim, atualizarForaPregao: fora }));
           toast('Salvo');
         } else if (cmd === 'atualizar') {
           await app.atualizar(true);
