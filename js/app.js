@@ -3,14 +3,15 @@ import * as store from './store.js';
 import * as drive from './drive.js';
 import * as api from './api.js';
 import { resumo, snapshotHoje, posicoes } from './calc.js';
-import { hojeISO, fmtDataHora, addDias, fmtBRL, parseNum, esc } from './util.js';
+import { hojeISO, fmtDataHora, addDias, fmtBRL, parseNum, esc, uid } from './util.js';
 import { ICONES, destruirGraficos, toast, abrirFolha, folhaAberta } from './ui.js';
-import { telaInicio, telaCarteira, telaProventos, telaAlocacao, telaMais, telaIR, telaHistorico } from './screens.js';
-import { initForms, menuNovo, detalheAtivo, detalheRF, formProvento, detalheIRMes } from './forms.js';
+import { telaInicio, telaCarteira, telaProventos, telaAlocacao, telaMais, telaIR, telaHistorico, telaLancamentos } from './screens.js';
+import { initForms, menuNovo, detalheAtivo, detalheRF, formProvento, detalheIRMes, formOperacao, formBase } from './forms.js';
 import { initConfig, telaConfig } from './config.js';
 import { exportarCarteira, exportarIRAnual } from './export.js';
+import { initImportar, telaImportar } from './importar.js';
 
-const ui = { rota: 'inicio', filtroCarteira: 'todos', abaProventos: 'lista', aporte: 0, buscaBase: '' };
+const ui = { rota: 'inicio', filtroCarteira: 'todos', abaProventos: 'lista', aporte: 0, buscaBase: '', buscaLanc: '', filtroLanc: 'todos' };
 const ROTAS = {
   inicio: { titulo: 'Carteira de investimentos', tela: telaInicio },
   carteira: { titulo: 'Carteira', tela: telaCarteira },
@@ -20,6 +21,8 @@ const ROTAS = {
   ir: { titulo: 'Imposto de renda', tela: telaIR, voltar: 'mais' },
   historico: { titulo: 'Histórico de alterações', tela: telaHistorico, voltar: 'mais' },
   config: { titulo: 'Configurações', tela: telaConfig, voltar: 'mais' },
+  importar: { titulo: 'Importar dados', tela: telaImportar, voltar: 'mais' },
+  lancamentos: { titulo: 'Lançamentos', tela: telaLancamentos, voltar: 'mais' },
 };
 const ABAS = [['inicio', 'Início'], ['carteira', 'Carteira'], ['proventos', 'Proventos'], ['alocacao', 'Alocação'], ['mais', 'Mais']];
 
@@ -68,7 +71,7 @@ function renderTopo() {
 function renderAbas() {
   const atual = ROTAS[ui.rota].voltar || ui.rota;
   document.getElementById('abas').innerHTML = ABAS.map(([k, v]) => `<button class="${k === atual ? 'ativo' : ''}" data-action="nav" data-rota="${k}">${ICONES[k]}<span>${v}</span></button>`).join('');
-  document.getElementById('fab').style.display = ['config', 'historico', 'ir'].includes(ui.rota) ? 'none' : '';
+  document.getElementById('fab').style.display = ['config', 'historico', 'ir', 'importar'].includes(ui.rota) ? 'none' : '';
 }
 
 export function render() {
@@ -251,7 +254,7 @@ export async function importarBase(forcar = false) {
   if (store.get().baseDividendos.length && !forcar) return;
   try {
     const r = await fetch('data/base_dividendos.json', { cache: 'no-cache' });
-    const base = await r.json();
+    const base = (await r.json()).map((b) => ({ id: uid(), ...b }));
     store.mutate((x) => { x.baseDividendos = base; }, { acao: 'inclusão', entidade: 'Base de dividendos', descricao: `Base de dividendos importada da planilha (${base.length} registros)` });
     if (forcar) toast('Base reimportada');
   } catch (e) {
@@ -267,6 +270,9 @@ const acoes = {
   ativo: (el) => detalheAtivo(el.dataset.t),
   rf: (el) => detalheRF(el.dataset.id),
   provento: (el) => formProvento(el.dataset.id),
+  operacao: (el) => formOperacao(el.dataset.id),
+  baseItem: (el) => formBase(el.dataset.id || null),
+  filtroLanc: (el) => { ui.filtroLanc = el.dataset.f; render(); },
   irMes: (el) => detalheIRMes(el.dataset.ym),
   novo: () => menuNovo(),
   atualizar: () => atualizar(true),
@@ -302,12 +308,13 @@ document.addEventListener('click', (e) => {
 
 let timerBusca = null;
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'buscaBase') {
+  if (e.target.id === 'buscaBase' || e.target.id === 'buscaLanc') {
+    const id = e.target.id;
     clearTimeout(timerBusca);
     timerBusca = setTimeout(() => {
-      ui.buscaBase = e.target.value;
+      ui[id] = e.target.value;
       render();
-      const inp = document.getElementById('buscaBase');
+      const inp = document.getElementById(id);
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
     }, 350);
   }
@@ -321,6 +328,7 @@ function iniciar() {
   const appCtx = { buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
   initForms(appCtx);
   initConfig(appCtx);
+  initImportar(appCtx);
 
   store.subscribe((s, info) => {
     // não redesenha Configurações em mudanças automáticas (não perder o que está sendo digitado)

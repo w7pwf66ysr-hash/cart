@@ -182,9 +182,10 @@ export function telaProventos(ctx) {
     const q = (ui.buscaBase || '').toUpperCase();
     const base = state.baseDividendos.filter((b) => !q || b.ticker.includes(q)).slice().sort((a, b) => ((b.dataCom || '') > (a.dataCom || '') ? 1 : -1));
     h += `<div class="campo"><input id="buscaBase" placeholder="Filtrar por ticker (ex.: MXRF11)" value="${esc(ui.buscaBase || '')}" autocapitalize="characters"></div>
-      <div class="pequeno muted" style="margin:0 4px 8px">${state.baseDividendos.length} registros importados da planilha. Usados para sugerir valores ao lançar proventos e para o DY.</div>
+      <div class="pequeno muted" style="margin:0 4px 8px">${state.baseDividendos.length} registros. Usados para sugerir valores ao lançar proventos e para o DY. Toque numa linha para alterar ou excluir.</div>
+      <button class="btn sec" data-action="baseItem" style="margin-bottom:10px">+ Adicionar registro</button>
       <div class="card rolavel"><table class="tabela"><thead><tr><th>Ticker</th><th>Data COM</th><th>Pagamento</th><th class="n">R$/cota</th></tr></thead><tbody>
-      ${base.slice(0, 300).map((b) => `<tr><td>${esc(b.ticker)}</td><td>${fmtData(b.dataCom)}</td><td>${fmtData(b.dataPag)}</td><td class="n">${fmtNum(b.valor, 4)}</td></tr>`).join('')}
+      ${base.slice(0, 300).map((b) => `<tr data-action="baseItem" data-id="${b.id}" style="cursor:pointer"><td>${esc(b.ticker)}</td><td>${fmtData(b.dataCom)}</td><td>${fmtData(b.dataPag)}</td><td class="n">${fmtNum(b.valor, 4)} ›</td></tr>`).join('')}
       </tbody></table>${base.length > 300 ? `<div class="pequeno muted">Mostrando 300 de ${base.length}. Filtre por ticker.</div>` : ''}</div>`;
   }
   return { html: h };
@@ -229,11 +230,13 @@ export function telaMais() {
   return {
     html: `<div class="lista">
       ${item('ir', 'imposto', 'Imposto de renda', 'Apuração mensal (DARF) e relatório anual')}
+      ${item('lancamentos', 'carteira', 'Lançamentos', 'Todas as compras e vendas — alterar ou excluir')}
+      ${item('importar', 'importar', 'Importar dados', 'Histórico de negociações exportado pela B3 (.xlsx)')}
       ${item('historico', 'historico', 'Histórico de alterações', 'Tudo o que foi lançado, alterado ou excluído')}
       <div class="menu-item" data-action="exportar"><div class="ic">${ICONES.exportar}</div><div class="tx">Exportar para Excel<small>Posição atual, lançamentos, IR e histórico (.xlsx)</small></div><span class="seta">›</span></div>
       ${item('config', 'config', 'Configurações', 'Google Drive, cotações, alíquotas, classes')}
     </div>
-    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.0</div>`,
+    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.1</div>`,
   };
 }
 
@@ -270,4 +273,36 @@ export function telaHistorico(ctx) {
       <div class="t1">${esc(l.descricao || l.entidade)}</div>
       <div class="t2">${fmtDataHoraCompleta(l.ts)} · ${esc(l.acao)} · ${esc(l.entidade)}</div></div></div>`).join('')}</div>`,
   };
+}
+
+// ============================================================ LANÇAMENTOS (compras e vendas)
+export function telaLancamentos(ctx) {
+  const { state, ui } = ctx;
+  const q = (ui.buscaLanc || '').toUpperCase().trim();
+  const f = ui.filtroLanc || 'todos';
+  const ops = state.operacoes
+    .filter((o) => (!q || o.ticker.includes(q)) && (f === 'todos' || o.tipo === f))
+    .slice()
+    .sort((a, b) => (a.data < b.data ? 1 : a.data > b.data ? -1 : (a.criadoEm || '') < (b.criadoEm || '') ? 1 : -1));
+  const totC = ops.filter((o) => o.tipo === 'compra').reduce((x, o) => x + o.qtd * o.preco + (Number(o.taxas) || 0), 0);
+  const totV = ops.filter((o) => o.tipo === 'venda').reduce((x, o) => x + o.qtd * o.preco - (Number(o.taxas) || 0), 0);
+  let h = `<div class="campo"><input id="buscaLanc" placeholder="Filtrar por ticker (ex.: PETR4)" value="${esc(ui.buscaLanc || '')}" autocapitalize="characters"></div>
+    <div class="seg">${[['todos', 'Todos'], ['compra', 'Compras'], ['venda', 'Vendas']].map(([k, v]) => `<button class="${f === k ? 'ativo' : ''}" data-action="filtroLanc" data-f="${k}">${v}</button>`).join('')}</div>
+    <div class="grade" style="margin-bottom:10px">
+      <div class="mini"><div class="r">Compras</div><div class="v">${s(fmtBRL(totC))}</div><div class="s">${ops.filter((o) => o.tipo === 'compra').length} lançamentos</div></div>
+      <div class="mini"><div class="r">Vendas</div><div class="v">${s(fmtBRL(totV))}</div><div class="s">${ops.filter((o) => o.tipo === 'venda').length} lançamentos</div></div></div>`;
+  if (!ops.length) return { html: h + `<div class="card vazio">Nenhum lançamento encontrado.</div>` };
+  const porMes = {};
+  ops.slice(0, 600).forEach((o) => (porMes[mesOf(o.data)] ||= []).push(o));
+  for (const [ym, lista] of Object.entries(porMes)) {
+    h += `<div class="secao-titulo"><span>${fmtMes(ym)}</span><span>${lista.length}</span></div><div class="lista">${lista.map((o) => `
+      <div class="item" data-action="operacao" data-id="${o.id}">
+        ${avatar(state.ativos[o.ticker]?.tipo || 'acao', o.ticker.slice(0, 4))}
+        <div class="meio"><div class="t1">${esc(o.ticker)} <span class="tag ${o.tipo === 'venda' ? 'am' : 'az'}">${o.tipo === 'compra' ? 'Compra' : 'Venda'}</span>${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div>
+          <div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}${o.taxas ? ` · taxas ${fmtBRL(o.taxas)}` : ''}</div></div>
+        <div class="dir"><div class="t1 ${o.tipo === 'venda' ? 'neg' : ''}">${s(fmtBRL(o.qtd * o.preco))}</div><div class="pequeno muted">›</div></div>
+      </div>`).join('')}</div>`;
+  }
+  if (ops.length > 600) h += `<div class="pequeno muted" style="text-align:center">Mostrando 600 de ${ops.length}. Use o filtro por ticker.</div>`;
+  return { html: h };
 }

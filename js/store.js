@@ -56,6 +56,7 @@ export const estadoVazio = () => ({
   ultimaAtualizacao: null,
   baseDividendos: [],
   log: [],
+  importacoes: [],   // { id, arquivo, ts, qtdOperacoes, operacoes:[ids], ativosCriados:[tickers] }
 });
 
 let state = null;
@@ -78,6 +79,7 @@ function migrar(s) {
   out.config = { ...base.config, ...(s.config || {}) };
   out.config.aliquotas = { ...base.config.aliquotas, ...((s.config || {}).aliquotas || {}) };
   out.indices = { ...base.indices, ...(s.indices || {}) };
+  out.baseDividendos = (out.baseDividendos || []).map((b) => (b.id ? b : { id: uid(), ...b }));
   return out;
 }
 
@@ -119,16 +121,18 @@ export function mutate(fn, log = null, { silencioso = false } = {}) {
   state.rev = (state.rev || 0) + 1;
   state.updatedAt = new Date().toISOString();
   if (log && !silencioso) {
-    state.log.push({
-      id: uid(),
-      ts: state.updatedAt,
-      acao: log.acao,
-      entidade: log.entidade,
-      ref: log.ref || null,
-      descricao: log.descricao || '',
-      antes: mascarar(log.antes ?? null),
-      depois: mascarar(log.depois ?? null),
-    });
+    for (const l of Array.isArray(log) ? log : [log]) {
+      state.log.push({
+        id: uid(),
+        ts: state.updatedAt,
+        acao: l.acao,
+        entidade: l.entidade,
+        ref: l.ref || null,
+        descricao: l.descricao || '',
+        antes: mascarar(l.antes ?? null),
+        depois: mascarar(l.depois ?? null),
+      });
+    }
   }
   salvarLocal();
   notify({ silencioso });

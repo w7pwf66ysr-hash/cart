@@ -60,7 +60,7 @@ export function menuNovo() {
 }
 
 // ============================================================ Operação (compra/venda)
-function validarSequencia(ops) {
+export function validarSequencia(ops) {
   const ord = ops.slice().sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : (a.criadoEm || '') < (b.criadoEm || '') ? -1 : 1));
   const q = {};
   for (const o of ord) {
@@ -81,7 +81,7 @@ export function formOperacao(id = null, pre = {}) {
   const novoTicker = (t) => t && !s.ativos[t];
   const html = `
     ${seg('tipo', { compra: 'Compra', venda: 'Venda' }, o.tipo)}
-    <div class="campo"><label>Ticker</label><input name="ticker" list="dlTickers" value="${esc(o.ticker)}" placeholder="Ex.: PETR4, MXRF11, IVVB11" autocapitalize="characters" autocomplete="off" ${orig ? 'readonly' : ''}></div>
+    <div class="campo"><label>Ticker</label><input name="ticker" list="dlTickers" value="${esc(o.ticker)}" placeholder="Ex.: PETR4, MXRF11, IVVB11" autocapitalize="characters" autocomplete="off"></div>
     ${datalist('dlTickers', tickersConhecidos())}
     <div id="novoAtivo" style="display:none">
       <div class="aviso info"><div><b>Ativo novo</b>Informe o tipo e a classificação (pode alterar depois).</div></div>
@@ -114,7 +114,7 @@ export function formOperacao(id = null, pre = {}) {
     const atualizar = () => {
       const t = inT.value.trim().toUpperCase();
       const box = corpo.querySelector('#novoAtivo');
-      const mostrar = !orig && novoTicker(t) && val(corpo, 'tipo') === 'compra';
+      const mostrar = novoTicker(t) && val(corpo, 'tipo') === 'compra';
       if (mostrar && box.style.display === 'none') { selTipo.value = adivinharTipo(t); preencherClasse(); }
       box.style.display = mostrar ? '' : 'none';
       const qtd = parseNum(val(corpo, 'qtd')), preco = parseNum(val(corpo, 'preco')), taxas = parseNum(val(corpo, 'taxas')) || 0;
@@ -140,6 +140,7 @@ export function formOperacao(id = null, pre = {}) {
     corpo.querySelector('[data-salvar]').addEventListener('click', () => {
       const t = inT.value.trim().toUpperCase();
       const novo = {
+        ...(orig?.importacaoId ? { importacaoId: orig.importacaoId } : {}),
         id: orig?.id || uid(), criadoEm: orig?.criadoEm || new Date().toISOString(),
         ticker: t, tipo: val(corpo, 'tipo'), data: val(corpo, 'data'),
         qtd: parseNum(val(corpo, 'qtd')), preco: parseNum(val(corpo, 'preco')), taxas: parseNum(val(corpo, 'taxas')) || 0,
@@ -521,6 +522,46 @@ export function detalheIRMes(ym) {
     ${m.vendas.map((v) => `<tr><td>${fmtData(v.data)}</td><td>${esc(v.ticker)} <span class="tag">${TIPOS_ATIVO[v.tipo]}</span></td><td class="n">${fmtBRL(v.valorBruto)}</td><td class="n ${v.lucro >= 0 ? 'pos' : 'neg'}">${fmtBRL(v.lucro)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Sem vendas (apenas imposto acumulado)</td></tr>'}
     </tbody></table></div>`;
   abrirFolha(`IR — ${fmtMes(ym)}`, html);
+}
+
+// ============================================================ Base de dividendos (registro)
+export function formBase(id = null) {
+  const s = st();
+  const orig = id ? s.baseDividendos.find((b) => b.id === id) : null;
+  const b = orig ? deepClone(orig) : { ticker: '', dataRef: '', valor: '', dataCom: hojeISO(), dataPag: hojeISO() };
+  const html = `
+    <div class="campo"><label>Ticker</label><input name="ticker" list="dlBase" value="${esc(b.ticker)}" autocapitalize="characters" autocomplete="off"></div>
+    ${datalist('dlBase', tickersConhecidos())}
+    <div class="campo"><label>Valor por cota (R$)</label><input name="valor" inputmode="decimal" value="${b.valor !== '' ? fmtNum(Number(b.valor), 6).replace(/0+$/, '').replace(/,$/, ',00') : ''}"></div>
+    <div class="duas"><div class="campo"><label>Data COM</label><input type="date" name="dataCom" value="${b.dataCom || ''}"></div>
+      <div class="campo"><label>Data de pagamento</label><input type="date" name="dataPag" value="${b.dataPag || ''}"></div></div>
+    <div class="campo"><label>Data de referência (opcional)</label><input type="date" name="dataRef" value="${b.dataRef || ''}"><div class="ajuda">Mês de referência, como na coluna "Data Ref" da planilha.</div></div>
+    <div class="erro"></div>
+    <button class="btn" data-salvar>${orig ? 'Salvar alterações' : 'Adicionar registro'}</button>
+    ${orig ? '<button class="btn perigo" data-excluir style="margin-top:10px">Excluir registro</button>' : ''}`;
+  abrirFolha(orig ? 'Editar registro da base' : 'Novo registro da base', html, (corpo, fechar) => {
+    corpo.querySelector('[data-salvar]').addEventListener('click', () => {
+      const novo = {
+        id: orig?.id || uid(), ticker: val(corpo, 'ticker').trim().toUpperCase(), valor: parseNum(val(corpo, 'valor')),
+        dataCom: val(corpo, 'dataCom') || null, dataPag: val(corpo, 'dataPag') || null, dataRef: val(corpo, 'dataRef') || null,
+      };
+      if (!/^[A-Z0-9]{4,7}$/.test(novo.ticker)) return setErro(corpo, 'Ticker inválido.');
+      if (!(novo.valor > 0)) return setErro(corpo, 'Valor por cota inválido.');
+      if (!novo.dataCom && !novo.dataPag) return setErro(corpo, 'Informe a data COM ou a de pagamento.');
+      store.mutate((x) => {
+        if (orig) x.baseDividendos[x.baseDividendos.findIndex((y) => y.id === orig.id)] = novo;
+        else x.baseDividendos.push(novo);
+      }, { acao: orig ? 'alteração' : 'inclusão', entidade: 'Base de dividendos', ref: novo.id, descricao: `Base: ${novo.ticker} ${fmtNum(novo.valor, 4)}/cota (COM ${fmtData(novo.dataCom)})`, antes: orig, depois: novo });
+      fechar();
+      toast(orig ? 'Registro atualizado' : 'Registro adicionado');
+    });
+    corpo.querySelector('[data-excluir]')?.addEventListener('click', async () => {
+      if (!(await confirmar('Excluir registro?', `${orig.ticker} — ${fmtNum(orig.valor, 4)} por cota (COM ${fmtData(orig.dataCom)}).`, 'Excluir', true))) return;
+      store.mutate((x) => { x.baseDividendos = x.baseDividendos.filter((y) => y.id !== orig.id); },
+        { acao: 'exclusão', entidade: 'Base de dividendos', ref: orig.id, descricao: `Base: exclusão de ${orig.ticker} (COM ${fmtData(orig.dataCom)})`, antes: orig });
+      toast('Registro excluído');
+    });
+  });
 }
 
 export { fecharFolha };
