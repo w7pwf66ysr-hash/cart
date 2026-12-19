@@ -127,7 +127,7 @@ export function telaTicker(ctx) {
   <div class="secao-titulo">Operações</div>
   <div class="lista">${ops.map((o) => `<div class="item" data-action="operacao" data-id="${o.id}"><div class="meio"><div class="t1">${TIPOS_OPERACAO[o.tipo]}${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div><div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}</div></div><div class="dir"><b class="${o.tipo === 'venda' ? 'neg' : ''}">${fmtBRL(o.qtd * o.preco)}</b></div></div>`).join('') || '<div class="vazio">Sem operações</div>'}</div>
   <div class="secao-titulo">Proventos</div>
-  <div class="lista">${provs.slice(0, 60).map((p) => `<div class="item" data-action="provento" data-id="${p.id}"><div class="meio"><div class="t1">${TIPOS_PROVENTO[p.tipo] || p.tipo}</div><div class="t2">Pag. ${fmtData(p.dataPag)}</div></div><div class="dir"><b class="pos">${s(fmtBRL(p.liquido))}</b></div></div>`).join('') || '<div class="vazio">Sem proventos</div>'}</div>`;
+  <div class="lista">${provs.slice(0, 60).map((p) => `<div class="item" ${p.origem === 'base' ? `data-action="baseItem" data-id="${p.baseId}"` : `data-action="provento" data-id="${p.id}"`}><div class="meio"><div class="t1">${TIPOS_PROVENTO[p.tipo] || p.tipo} ${p.origem === 'base' ? '<span class="tag az">base</span>' : '<span class="tag am">manual</span>'}</div><div class="t2">Pag. ${fmtData(p.dataPag)} · ${fmtNum(p.qtd, 0)} × ${fmtNum(Number(p.valorPorCota), 4)}${p.ir > 0 ? ` · IR ${fmtBRL(p.ir)}` : ''}</div></div><div class="dir"><b class="pos">${s(fmtBRL(p.liquido))}</b></div></div>`).join('') || '<div class="vazio">Sem proventos</div>'}</div>`;
 
   const montar = (raiz) => {
     raiz.querySelectorAll('[data-tk]').forEach((b) => b.addEventListener('click', () => {

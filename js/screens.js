@@ -1,7 +1,7 @@
 // Telas principais
-import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, fmtDataHoraCompleta, esc, mesOf, addDias } from './util.js';
+import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, fmtDataHoraCompleta, esc, mesOf, addDias, hojeISO } from './util.js';
 import { ICONES, grafico, CORES } from './ui.js';
-import { seriesMensais, proventosPorMes, alocacao, apuracaoIR, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, TIPOS_BASE, INDEXADORES } from './calc.js';
+import { seriesMensais, proventosPorMes, alocacao, apuracaoIR, calcularProventos, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, TIPOS_BASE, INDEXADORES } from './calc.js';
 
 const cls = (v) => (v > 0.0000001 ? 'pos' : v < -0.0000001 ? 'neg' : '');
 const sinal = (v) => (v > 0 ? '+' : '');
@@ -137,22 +137,21 @@ export function telaProventos(ctx) {
   let montar = null;
   if (aba === 'lista') {
     const provs = res.proventos.slice().sort((a, b) => ((b.dataPag || b.dataCom) > (a.dataPag || a.dataCom) ? 1 : -1));
-    if (!provs.length) return { html: h + `<div class="card vazio"><div class="grande">💰</div>Nenhum provento lançado.<br>Use o botão <b>+</b> → Provento.</div>` };
+    if (!provs.length) return { html: h + `<div class="card vazio"><div class="grande">💰</div>Nenhum provento ainda.<br>Os proventos são calculados pela base de dividendos e pelas suas compras, ou lançados em <b>+</b> → Provento.</div>` };
     const g = graficosProventos(ctx);
     h += g.html;
     montar = g.montar;
-    h += `<div class="secao-titulo" style="margin-top:26px">Lançamentos de proventos</div>`;
+    const prov = calcularProventos(state, { incluirProvisionados: true }).filter((p) => !p.dataPag && p.origem === 'base');
+    if (prov.length) {
+      h += `<div class="secao-titulo" style="margin-top:26px"><span>Provisionados (sem data de pagamento)</span><span>${s(fmtBRL(prov.reduce((x, p) => x + p.liquido, 0)))}</span></div><div class="lista">${prov.map((p) => itemProv(state, p)).join('')}</div>`;
+    }
+    h += `<div class="secao-titulo" style="margin-top:26px">Proventos por mês de pagamento</div>
+      <div class="pequeno muted" style="margin:0 4px 8px">Calculados pela base de dividendos (valor bruto por cota × ações na data COM, menos o IR do tipo) e pelos seus lançamentos manuais, que têm prioridade.</div>`;
     const porMes = {};
     provs.forEach((p) => (porMes[mesOf(p.dataPag || p.dataCom)] ||= []).push(p));
     for (const [ym, lista] of Object.entries(porMes)) {
       const tot = lista.reduce((x, p) => x + p.liquido, 0);
-      h += `<div class="secao-titulo"><span>${fmtMes(ym)}${ym > mesOf(hoje) ? ' (a receber)' : ''}</span><span>${s(fmtBRL(tot))}</span></div><div class="lista">${lista.map((p) => `
-        <div class="item" data-action="provento" data-id="${p.id}">
-          ${avatar(state.ativos[p.ticker]?.tipo || 'acao', p.ticker.slice(0, 4))}
-          <div class="meio"><div class="t1"><span class="tk-link" data-action="tickerDet" data-t="${esc(p.ticker)}">${esc(p.ticker)}</span> <span class="tag">${TIPOS_PROVENTO[p.tipo] || p.tipo}</span></div>
-          <div class="t2">Pag. ${fmtData(p.dataPag)} · COM ${fmtData(p.dataCom)}${p.modo === 'porCota' ? ` · ${fmtNum(p.qtd, 0)} × ${fmtBRL(Number(p.valorPorCota))}` : ''}</div></div>
-          <div class="dir"><div class="t1 pos">${s(fmtBRL(p.liquido))}</div>${p.ir > 0 ? `<div class="pequeno muted">IR ${fmtBRL(p.ir)}</div>` : ''}</div>
-        </div>`).join('')}</div>`;
+      h += `<div class="secao-titulo"><span>${fmtMes(ym)}${ym > mesOf(hoje) ? ' (a receber)' : ''}</span><span>${s(fmtBRL(tot))}</span></div><div class="lista">${lista.map((p) => itemProv(state, p)).join('')}</div>`;
     }
   } else if (aba === 'ativos') {
     const m = {};
@@ -178,6 +177,17 @@ export function telaProventos(ctx) {
       </tbody></table>${base.length > 300 ? `<div class="pequeno muted">Mostrando 300 de ${base.length}. Filtre por ticker.</div>` : ''}</div>`;
   }
   return { html: h, montar };
+}
+
+function itemProv(state, p) {
+  const acao = p.origem === 'base' ? `data-action="baseItem" data-id="${p.baseId}"` : `data-action="provento" data-id="${p.id}"`;
+  return `
+        <div class="item" ${acao}>
+          ${avatar(state.ativos[p.ticker]?.tipo || 'acao', p.ticker.slice(0, 4))}
+          <div class="meio"><div class="t1"><span class="tk-link" data-action="tickerDet" data-t="${esc(p.ticker)}">${esc(p.ticker)}</span> <span class="tag">${TIPOS_PROVENTO[p.tipo] || p.tipo}</span>${p.origem === 'base' ? ' <span class="tag az">base</span>' : ' <span class="tag am">manual</span>'}${!p.dataPag || p.dataPag > hojeISO() ? ' <span class="tag">a receber</span>' : ''}</div>
+          <div class="t2">Pag. ${fmtData(p.dataPag)} · COM ${fmtData(p.dataCom)}${p.modo === 'porCota' ? ` · ${fmtNum(p.qtd, 0)} × ${fmtNum(Number(p.valorPorCota), 4)}` : ''}</div></div>
+          <div class="dir"><div class="t1 pos">${s(fmtBRL(p.liquido))}</div>${p.ir > 0 ? `<div class="pequeno muted">bruto ${fmtBRL(p.bruto)} · IR ${fmtBRL(p.ir)}</div>` : ''}</div>
+        </div>`;
 }
 
 // ---------------------------------------------------------------- Gráficos de proventos
@@ -280,7 +290,7 @@ export function telaMais() {
       <div class="menu-item" data-action="exportar"><div class="ic">${ICONES.exportar}</div><div class="tx">Exportar para Excel<small>Posição atual, lançamentos, IR e histórico (.xlsx)</small></div><span class="seta">›</span></div>
       ${item('config', 'config', 'Configurações', 'Google Drive, cotações, alíquotas, classes')}
     </div>
-    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.2</div>`,
+    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.2.1</div>`,
   };
 }
 

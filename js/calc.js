@@ -172,10 +172,59 @@ export function avaliarRF(state, rf, hoje) {
 const raizEmpresa = (t) => t.slice(0, 4);
 
 /** Calcula bruto, IR e líquido de todos os proventos */
-export function calcularProventos(state) {
+// ---- Proventos calculados a partir da base de dividendos (valor bruto por cota × quantidade na data COM)
+function linhaDoTempoQtd(state) {
+  const por = {};
+  const ops = state.operacoes.slice().sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : (a.criadoEm || '') < (b.criadoEm || '') ? -1 : 1));
+  for (const o of ops) {
+    const l = (por[o.ticker] ||= { datas: [], qtds: [], q: 0 });
+    l.q += o.tipo === 'venda' ? -o.qtd : o.qtd;
+    if (l.q < 1e-9) l.q = 0;
+    if (l.datas.length && l.datas[l.datas.length - 1] === o.data) l.qtds[l.qtds.length - 1] = l.q;
+    else { l.datas.push(o.data); l.qtds.push(l.q); }
+  }
+  return (t, iso) => {
+    const l = por[t];
+    if (!l) return 0;
+    let lo = 0, hi = l.datas.length - 1, r = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (l.datas[m] <= iso) { r = m; lo = m + 1; } else hi = m - 1; }
+    return r >= 0 ? l.qtds[r] : 0;
+  };
+}
+
+let cacheDerivados = { chave: null, lista: [], provisionados: [] };
+/** Gera os proventos a receber/recebidos pela base: quem tinha a ação no fim da data COM recebe */
+export function proventosDaBase(state) {
+  const chave = `${state.rev}|${state.updatedAt}|${state.baseDividendos.length}|${state.operacoes.length}|${state.proventos.length}`;
+  if (cacheDerivados.chave === chave) return cacheDerivados;
+  const qtdEm = linhaDoTempoQtd(state);
+  const grupo = (tipo) => (tipo === 'jcp' ? 'jcp' : tipo === 'rendTrib' ? 'rendTrib' : 'div');
+  // lançamentos manuais têm prioridade (mesmo ativo, mesma data de pagamento e mesmo grupo de tipo)
+  const manuais = new Set(state.proventos.map((p) => `${p.ticker}|${p.dataPag || p.dataCom}|${grupo(p.tipo)}`));
+  const lista = [], provisionados = [];
+  for (const b of state.baseDividendos) {
+    if (b.tipo === 'bonificacao' || !(b.valor > 0)) continue;
+    const ref = b.dataCom || b.dataPag;
+    if (!ref) continue;
+    const qtd = qtdEm(b.ticker, ref);
+    if (!(qtd > 0)) continue;
+    const tipo = b.tipo === 'dividendo' && state.ativos[b.ticker]?.tipo === 'fii' ? 'rendimento' : (b.tipo || 'dividendo');
+    const v = { id: `base:${b.id}`, baseId: b.id, origem: 'base', ticker: b.ticker, tipo, modo: 'porCota', valorPorCota: b.valor, qtd,
+      informadoComo: 'bruto', aplicarIR: true, dataCom: b.dataCom || null, dataPag: b.dataPag || null };
+    if (manuais.has(`${b.ticker}|${b.dataPag || b.dataCom}|${grupo(tipo)}`)) continue;
+    if (!b.dataPag) provisionados.push(v); else lista.push(v);
+  }
+  cacheDerivados = { chave, lista, provisionados };
+  return cacheDerivados;
+}
+
+/** Calcula bruto, IR e líquido de todos os proventos (lançados + calculados pela base) */
+export function calcularProventos(state, { incluirProvisionados = false } = {}) {
   const cfg = state.config.aliquotas;
+  const der = proventosDaBase(state);
+  const todos = [...state.proventos, ...der.lista, ...(incluirProvisionados ? der.provisionados : [])];
   // 1ª passada: bruto "base"
-  const base = state.proventos.map((p) => {
+  const base = todos.map((p) => {
     const informado = p.modo === 'porCota' ? (Number(p.valorPorCota) || 0) * (Number(p.qtd) || 0) : Number(p.valorTotal) || 0;
     return { p, informado };
   });
