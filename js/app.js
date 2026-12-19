@@ -1,0 +1,360 @@
+// Inicialização, navegação, atualização de cotações e sincronização
+import * as store from './store.js';
+import * as drive from './drive.js';
+import * as api from './api.js';
+import { resumo, snapshotHoje, posicoes } from './calc.js';
+import { hojeISO, fmtDataHora, addDias, fmtBRL, parseNum, esc } from './util.js';
+import { ICONES, destruirGraficos, toast, abrirFolha, folhaAberta } from './ui.js';
+import { telaInicio, telaCarteira, telaProventos, telaAlocacao, telaMais, telaIR, telaHistorico } from './screens.js';
+import { initForms, menuNovo, detalheAtivo, detalheRF, formProvento, detalheIRMes } from './forms.js';
+import { initConfig, telaConfig } from './config.js';
+import { exportarCarteira, exportarIRAnual } from './export.js';
+
+const ui = { rota: 'inicio', filtroCarteira: 'todos', abaProventos: 'lista', aporte: 0, buscaBase: '' };
+const ROTAS = {
+  inicio: { titulo: 'Carteira de investimentos', tela: telaInicio },
+  carteira: { titulo: 'Carteira', tela: telaCarteira },
+  proventos: { titulo: 'Proventos', tela: telaProventos },
+  alocacao: { titulo: 'Alocação (KRAKEN)', tela: telaAlocacao },
+  mais: { titulo: 'Mais', tela: telaMais },
+  ir: { titulo: 'Imposto de renda', tela: telaIR, voltar: 'mais' },
+  historico: { titulo: 'Histórico de alterações', tela: telaHistorico, voltar: 'mais' },
+  config: { titulo: 'Configurações', tela: telaConfig, voltar: 'mais' },
+};
+const ABAS = [['inicio', 'Início'], ['carteira', 'Carteira'], ['proventos', 'Proventos'], ['alocacao', 'Alocação'], ['mais', 'Mais']];
+
+let atualizando = false;
+let sincronizando = false;
+let ultimoErroCotacao = null;
+let erroIndices = false;
+let syncErro = null;
+
+// ---------------------------------------------------------------- Render
+const calcularResumo = () => resumo(store.get(), hojeISO());
+
+function avisos(state) {
+  const a = [];
+  const c = state.config;
+  if (!c.googleClientId) a.push({ tipo: 'info', titulo: 'Configure o Google Drive', texto: 'Para guardar seus dados com segurança, informe o Client ID do Google.', acao: 'irConfig', rotuloAcao: 'Abrir Configurações' });
+  else if (!drive.tokenValido()) a.push({ tipo: 'alerta', titulo: 'Google Drive desconectado', texto: 'Seus lançamentos ficam salvos no iPhone e serão enviados ao reconectar.', acao: 'conectar', rotuloAcao: 'Conectar agora' });
+  if (!c.brapiToken) a.push({ tipo: 'info', titulo: 'Cotações desativadas', texto: 'Informe o token da brapi para buscar as cotações.', acao: 'irConfig', rotuloAcao: 'Configurar' });
+  if (ultimoErroCotacao) a.push({ tipo: 'erro-box', titulo: 'Falha ao atualizar cotações', texto: esc(ultimoErroCotacao) });
+  if (erroIndices && state.rendaFixa.length) a.push({ tipo: 'alerta', titulo: 'Índices do Banco Central indisponíveis', texto: 'A renda fixa está usando CDI/IPCA de reserva (Configurações → Índices).' });
+  if (syncErro) a.push({ tipo: 'erro-box', titulo: 'Erro de sincronização', texto: esc(syncErro) });
+  return a;
+}
+
+function statusSync() {
+  const s = store.get();
+  if (!s.config.googleClientId || !drive.tokenValido()) return { cls: 'sync-off', txt: 'Drive desconectado' };
+  if (syncErro) return { cls: 'sync-off', txt: 'Erro ao sincronizar' };
+  if (sincronizando) return { cls: 'sync-pend', txt: 'Sincronizando…' };
+  if (s.rev !== drive.syncMeta().revSincronizada) return { cls: 'sync-pend', txt: 'Alterações pendentes' };
+  return { cls: 'sync-ok', txt: 'Sincronizado' };
+}
+
+function renderTopo() {
+  const r = ROTAS[ui.rota];
+  const s = store.get();
+  const sy = statusSync();
+  const sub = `${navigator.onLine ? '' : 'Offline · '}Cotações: ${fmtDataHora(s.ultimaAtualizacao)} · ${sy.txt}`;
+  document.getElementById('topo').innerHTML = `
+    ${r.voltar ? `<button class="icone-btn" data-action="nav" data-rota="${r.voltar}" aria-label="Voltar">‹</button>` : ''}
+    <div class="titulo"><h1>${r.titulo}</h1><div class="sub">${sub}</div></div>
+    <button class="icone-btn ${sy.cls}" data-action="sync" aria-label="Sincronizar">${ICONES.nuvem}</button>
+    <button class="icone-btn ${atualizando ? 'girando' : ''}" data-action="atualizar" aria-label="Atualizar cotações">${ICONES.atualizar}</button>`;
+}
+
+function renderAbas() {
+  const atual = ROTAS[ui.rota].voltar || ui.rota;
+  document.getElementById('abas').innerHTML = ABAS.map(([k, v]) => `<button class="${k === atual ? 'ativo' : ''}" data-action="nav" data-rota="${k}">${ICONES[k]}<span>${v}</span></button>`).join('');
+  document.getElementById('fab').style.display = ['config', 'historico', 'ir'].includes(ui.rota) ? 'none' : '';
+}
+
+export function render() {
+  const state = store.get();
+  const hoje = hojeISO();
+  const res = calcularResumo();
+  const main = document.getElementById('conteudo');
+  const scroll = window.scrollY;
+  destruirGraficos();
+  const { html, montar } = ROTAS[ui.rota].tela({ state, res, hoje, ui, avisos: avisos(state) });
+  main.innerHTML = html;
+  renderTopo();
+  renderAbas();
+  montar?.(main);
+  window.scrollTo(0, scroll);
+}
+
+function navegar(rota) {
+  ui.rota = rota;
+  render();
+  window.scrollTo(0, 0);
+}
+
+// ---------------------------------------------------------------- Cotações e índices
+function tickersParaAtualizar(s) {
+  const pos = posicoes(s);
+  const t = new Set(Object.values(pos).filter((p) => p.qtd > 0).map((p) => p.ticker));
+  Object.values(s.ativos).forEach((a) => { if (a.meta > 0) t.add(a.ticker); });
+  return [...t];
+}
+
+function gravarSnapshot(ibov) {
+  const s = store.get();
+  if (!s.operacoes.length && !s.rendaFixa.length) return;
+  const hoje = hojeISO();
+  const snap = { ...snapshotHoje(calcularResumo()), ibov: ibov ?? s.snapshots[hoje]?.ibov ?? s.cotacoes['^BVSP']?.preco ?? null };
+  store.mutate((x) => { x.snapshots[hoje] = snap; }, null, { silencioso: true });
+}
+
+export async function atualizar(manual = false) {
+  if (atualizando) return;
+  if (!navigator.onLine) { if (manual) toast('Sem internet'); return; }
+  atualizando = true;
+  renderTopo();
+  const s = store.get();
+  const tickers = tickersParaAtualizar(s);
+  let ok = {};
+  ultimoErroCotacao = null;
+  try {
+    if (tickers.length) {
+      if (!s.config.brapiToken) ultimoErroCotacao = 'Token da brapi não configurado.';
+      else {
+        const r = await api.cotacoes([...tickers, '^BVSP'], s.config.brapiToken);
+        ok = r.ok;
+        const erros = Object.entries(r.erros).filter(([t]) => t !== '^BVSP');
+        if (r.interrompido) ultimoErroCotacao = r.interrompido;
+        else if (erros.length) ultimoErroCotacao = erros.map(([t, m]) => `${t}: ${m}`).join(' · ');
+      }
+    }
+    await atualizarIndices(false);
+    store.mutate((x) => {
+      x.cotacoes = { ...x.cotacoes, ...ok };
+      for (const [t, q] of Object.entries(ok)) if (x.ativos[t] && !x.ativos[t].nome && q.nome) x.ativos[t].nome = q.nome;
+      x.ultimaAtualizacao = Date.now();
+    }, null, { silencioso: true });
+    gravarSnapshot(ok['^BVSP']?.preco);
+    if (manual) toast(ultimoErroCotacao ? 'Atualizado com avisos' : 'Cotações atualizadas');
+  } catch (e) {
+    console.error(e);
+    ultimoErroCotacao = e.message;
+  } finally {
+    atualizando = false;
+    render();
+  }
+}
+
+export async function buscarCotacao(t) {
+  const s = store.get();
+  if (!s.config.brapiToken || !navigator.onLine) return;
+  try {
+    const q = await api.cotacao(t, s.config.brapiToken);
+    store.mutate((x) => {
+      x.cotacoes[t] = q;
+      if (x.ativos[t] && !x.ativos[t].nome) x.ativos[t].nome = q.nome;
+    }, null, { silencioso: true });
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+export async function atualizarIndices(manual = false) {
+  const s = store.get();
+  const precisa = s.rendaFixa.length || s.operacoes.length;
+  if (!precisa && !manual) return;
+  const idadeH = s.indices.atualizadoEm ? (Date.now() - new Date(s.indices.atualizadoEm)) / 3600000 : Infinity;
+  const datas = [...s.operacoes.map((o) => o.data), ...s.rendaFixa.map((r) => r.dataAplicacao)].sort();
+  const desde = [datas[0], addDias(hojeISO(), -400)].filter(Boolean).sort()[0];
+  const primeiroCdi = Object.keys(s.indices.cdi).sort()[0];
+  if (!manual && idadeH < 12 && primeiroCdi && primeiroCdi <= addDias(desde, 7)) return;
+  if (!navigator.onLine) return;
+  try {
+    const idx = await api.atualizarIndices(s.indices, desde);
+    store.mutate((x) => { x.indices = idx; }, null, { silencioso: true });
+    erroIndices = false;
+    if (manual) toast('Índices atualizados');
+  } catch (e) {
+    console.error(e);
+    erroIndices = true;
+    if (manual) toast('Banco Central indisponível: ' + e.message);
+  }
+}
+
+function verificarAtualizacao() {
+  const s = store.get();
+  const intervalo = (s.config.intervaloMin || 30) * 60000;
+  if (Date.now() - (s.ultimaAtualizacao || 0) >= intervalo) atualizar(false);
+}
+
+// ---------------------------------------------------------------- Google Drive
+let timerSync = null;
+function agendarSync() {
+  clearTimeout(timerSync);
+  timerSync = setTimeout(() => sincronizar(false), 2500);
+}
+
+export async function sincronizar(manual = false, resolver = null) {
+  if (sincronizando) return;
+  if (!navigator.onLine) { if (manual) toast('Sem internet — sincroniza quando voltar'); return; }
+  if (!drive.tokenValido()) { renderTopo(); if (manual) toast('Conecte ao Google Drive'); return; }
+  sincronizando = true;
+  renderTopo();
+  try {
+    const r = await drive.sincronizar(store, { resolver });
+    syncErro = null;
+    if (r.status === 'conflito') resolverConflito(r.remoto);
+    else if (manual) toast(r.status === 'baixado' ? 'Dados baixados do Drive' : r.status === 'enviado' ? 'Dados enviados ao Drive' : 'Tudo sincronizado');
+  } catch (e) {
+    console.error(e);
+    syncErro = e.codigo === 'auth' ? null : e.message;
+    if (manual || e.codigo !== 'auth') toast(e.message);
+  } finally {
+    sincronizando = false;
+    render();
+  }
+}
+
+function resolverConflito(remoto) {
+  const l = store.get();
+  const desc = (s) => `${s.operacoes?.length || 0} operações · ${s.proventos?.length || 0} proventos · ${s.rendaFixa?.length || 0} renda fixa<br><span class="muted">alterado em ${fmtDataHora(s.updatedAt)}</span>`;
+  abrirFolha('Escolha qual versão manter', `
+    <p class="muted" style="margin-top:0">Os dados deste aparelho e os do Google Drive foram alterados desde a última sincronização.</p>
+    <div class="card"><b>Neste aparelho</b><div class="pequeno">${desc(l)}</div></div>
+    <div class="card"><b>No Google Drive</b><div class="pequeno">${desc(remoto)}</div></div>
+    <div class="botoes"><button class="btn sec" data-r="remoto">Usar do Drive</button><button class="btn" data-r="local">Manter deste aparelho</button></div>
+    <div class="pequeno muted" style="margin-top:8px">Dica: antes de escolher, você pode exportar para Excel em Mais → Exportar.</div>`, (corpo, fechar) => {
+    corpo.querySelectorAll('[data-r]').forEach((b) => b.addEventListener('click', () => { fechar(); sincronizar(true, b.dataset.r); }));
+  });
+}
+
+export async function conectarDrive() {
+  const id = store.get().config.googleClientId;
+  if (!id) { toast('Informe o Client ID em Configurações'); navegar('config'); return; }
+  if (!window.google?.accounts?.oauth2) {
+    await drive.preparar();
+    if (!window.google?.accounts?.oauth2) { toast('Não foi possível carregar o login do Google'); return; }
+  }
+  try {
+    await drive.conectarPopup(id);
+    drive.marcarAutorizado();
+    toast('Conectado ao Google Drive');
+    await sincronizar(true);
+  } catch (e) {
+    toast(e.message);
+    render();
+  }
+}
+
+// ---------------------------------------------------------------- Base de dividendos
+export async function importarBase(forcar = false) {
+  if (store.get().baseDividendos.length && !forcar) return;
+  try {
+    const r = await fetch('data/base_dividendos.json', { cache: 'no-cache' });
+    const base = await r.json();
+    store.mutate((x) => { x.baseDividendos = base; }, { acao: 'inclusão', entidade: 'Base de dividendos', descricao: `Base de dividendos importada da planilha (${base.length} registros)` });
+    if (forcar) toast('Base reimportada');
+  } catch (e) {
+    console.error('Base de dividendos', e);
+  }
+}
+
+// ---------------------------------------------------------------- Ações (cliques)
+const acoes = {
+  nav: (el) => navegar(el.dataset.rota),
+  filtro: (el) => { ui.filtroCarteira = el.dataset.f; render(); },
+  provTab: (el) => { ui.abaProventos = el.dataset.v; render(); },
+  ativo: (el) => detalheAtivo(el.dataset.t),
+  rf: (el) => detalheRF(el.dataset.id),
+  provento: (el) => formProvento(el.dataset.id),
+  irMes: (el) => detalheIRMes(el.dataset.ym),
+  novo: () => menuNovo(),
+  atualizar: () => atualizar(true),
+  sync: () => (drive.tokenValido() ? sincronizar(true) : conectarDrive()),
+  conectar: () => conectarDrive(),
+  irConfig: () => navegar('config'),
+  olho: () => {
+    document.body.classList.toggle('oculto-valor');
+    localStorage.setItem('carteira.oculto', document.body.classList.contains('oculto-valor') ? '1' : '');
+  },
+  simular: () => {
+    ui.aporte = parseNum(document.getElementById('aporte')?.value) || 0;
+    render();
+  },
+  exportar: () => {
+    if (!window.XLSX) return toast('Biblioteca de Excel não carregada');
+    exportarCarteira(store.get(), calcularResumo());
+    toast('Arquivo Excel gerado');
+  },
+  irAnual: (el) => {
+    if (!window.XLSX) return toast('Biblioteca de Excel não carregada');
+    exportarIRAnual(store.get(), Number(el.dataset.ano));
+    toast(`Relatório IR ${el.dataset.ano} gerado`);
+  },
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  e.preventDefault();
+  acoes[el.dataset.action]?.(el, e);
+});
+
+let timerBusca = null;
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'buscaBase') {
+    clearTimeout(timerBusca);
+    timerBusca = setTimeout(() => {
+      ui.buscaBase = e.target.value;
+      render();
+      const inp = document.getElementById('buscaBase');
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    }, 350);
+  }
+});
+
+// ---------------------------------------------------------------- Inicialização
+function iniciar() {
+  store.load();
+  if (localStorage.getItem('carteira.oculto')) document.body.classList.add('oculto-valor');
+  if (drive.capturarRetornoRedirect()) { drive.marcarAutorizado(); setTimeout(() => toast('Conectado ao Google Drive'), 300); }
+  const appCtx = { buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
+  initForms(appCtx);
+  initConfig(appCtx);
+
+  store.subscribe((s, info) => {
+    // não redesenha Configurações em mudanças automáticas (não perder o que está sendo digitado)
+    if (!(info.silencioso && ui.rota === 'config')) render();
+    else renderTopo();
+    if (!info.substituido) agendarSync();
+  });
+
+  document.getElementById('fab').innerHTML = ICONES.mais_add;
+  document.getElementById('fab').addEventListener('click', () => menuNovo());
+  render();
+  if (store.get().config.googleClientId) drive.preparar();
+
+  (async () => {
+    await importarBase(false);
+    await sincronizar(false);
+    if (!store.get().snapshots[hojeISO()]) gravarSnapshot();
+    verificarAtualizacao();
+  })();
+
+  setInterval(() => { if (document.visibilityState === 'visible') verificarAtualizacao(); renderTopo(); }, 60000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { verificarAtualizacao(); sincronizar(false); renderTopo(); }
+  });
+  window.addEventListener('online', () => { renderTopo(); sincronizar(false); verificarAtualizacao(); });
+  window.addEventListener('offline', () => renderTopo());
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const tinhaControle = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (tinhaControle && !folhaAberta()) location.reload();
+    });
+  }
+}
+
+iniciar();
