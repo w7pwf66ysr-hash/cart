@@ -1,9 +1,9 @@
 // Service worker: guarda os arquivos do app para funcionar offline
-const VERSAO = 'carteira-v1.1.3';
+const VERSAO = 'carteira-v1.2.0';
 const ARQUIVOS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/store.js', 'js/util.js', 'js/calc.js', 'js/api.js', 'js/drive.js',
-  'js/ui.js', 'js/screens.js', 'js/forms.js', 'js/config.js', 'js/export.js', 'js/importar.js',
+  'js/ui.js', 'js/screens.js', 'js/forms.js', 'js/config.js', 'js/export.js', 'js/importar.js', 'js/perf.js', 'js/carteira.js', 'js/detalhes.js',
   'vendor/chart.umd.min.js', 'vendor/xlsx.mini.min.js', 'data/base_dividendos.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];

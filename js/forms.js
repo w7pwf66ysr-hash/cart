@@ -2,7 +2,7 @@
 import * as store from './store.js';
 import { uid, hojeISO, fmtBRL, fmtNum, fmtPct, fmtData, fmtMes, parseNum, esc, deepClone, addDias } from './util.js';
 import { abrirFolha, fecharFolha, toast, confirmar } from './ui.js';
-import { posicoes, qtdNaData, calcularProventos, avaliarRF, apuracaoIR, TIPOS_ATIVO, TIPOS_PROVENTO, INDEXADORES } from './calc.js';
+import { posicoes, qtdNaData, calcularProventos, avaliarRF, apuracaoIR, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_BASE, TIPOS_OPERACAO, INDEXADORES } from './calc.js';
 
 let app = null; // { buscarCotacao(ticker), resumo() }
 export const initForms = (a) => { app = a; };
@@ -44,6 +44,7 @@ export function menuNovo() {
   abrirFolha('Novo lançamento', `<div class="lista">
     <div class="menu-item" data-n="compra"><div class="ic">＋</div><div class="tx">Compra<small>Ação, FII ou ETF</small></div></div>
     <div class="menu-item" data-n="venda"><div class="ic">－</div><div class="tx">Venda<small>Ação, FII ou ETF</small></div></div>
+    <div class="menu-item" data-n="bonificacao"><div class="ic">★</div><div class="tx">Bonificação em ações<small>Ações recebidas da empresa</small></div></div>
     <div class="menu-item" data-n="provento"><div class="ic">$</div><div class="tx">Provento<small>Dividendo, JCP ou rendimento</small></div></div>
     <div class="menu-item" data-n="rf"><div class="ic">%</div><div class="tx">Aplicação em renda fixa<small>CDB pós, pré ou IPCA+</small></div></div>
     <div class="menu-item" data-n="resgate"><div class="ic">↩</div><div class="tx">Resgate de renda fixa<small>Total ou parcial</small></div></div>
@@ -51,7 +52,7 @@ export function menuNovo() {
     corpo.addEventListener('click', (e) => {
       const n = e.target.closest('[data-n]')?.dataset.n;
       if (!n) return;
-      if (n === 'compra' || n === 'venda') formOperacao(null, { tipo: n });
+      if (n === 'compra' || n === 'venda' || n === 'bonificacao') formOperacao(null, { tipo: n });
       else if (n === 'provento') formProvento();
       else if (n === 'rf') formRF();
       else if (n === 'resgate') escolherRFParaResgate();
@@ -65,7 +66,7 @@ export function validarSequencia(ops) {
   const q = {};
   for (const o of ord) {
     q[o.ticker] = q[o.ticker] || 0;
-    if (o.tipo === 'compra') q[o.ticker] += o.qtd;
+    if (o.tipo !== 'venda') q[o.ticker] += o.qtd;
     else {
       if (o.qtd > q[o.ticker] + 1e-9) return `Venda de ${fmtNum(o.qtd, 0)} ${o.ticker} em ${fmtData(o.data)} maior que a quantidade disponível (${fmtNum(q[o.ticker], 0)}).`;
       q[o.ticker] -= o.qtd;
@@ -77,10 +78,10 @@ export function validarSequencia(ops) {
 export function formOperacao(id = null, pre = {}) {
   const s = st();
   const orig = id ? s.operacoes.find((o) => o.id === id) : null;
-  const o = orig ? deepClone(orig) : { tipo: pre.tipo || 'compra', ticker: pre.ticker || '', data: hojeISO(), qtd: '', preco: '', taxas: '' };
+  const o = orig ? deepClone(orig) : { tipo: pre.tipo || 'compra', ticker: pre.ticker || '', data: pre.data || hojeISO(), qtd: pre.qtd ?? '', preco: pre.preco ?? '', taxas: '' };
   const novoTicker = (t) => t && !s.ativos[t];
   const html = `
-    ${seg('tipo', { compra: 'Compra', venda: 'Venda' }, o.tipo)}
+    ${seg('tipo', TIPOS_OPERACAO, o.tipo)}
     <div class="campo"><label>Ticker</label><input name="ticker" list="dlTickers" value="${esc(o.ticker)}" placeholder="Ex.: PETR4, MXRF11, IVVB11" autocapitalize="characters" autocomplete="off"></div>
     ${datalist('dlTickers', tickersConhecidos())}
     <div id="novoAtivo" style="display:none">
@@ -88,17 +89,24 @@ export function formOperacao(id = null, pre = {}) {
       <div class="campo"><label>Tipo do ativo</label><select name="tipoAtivo">${Object.entries(TIPOS_ATIVO).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
       <div class="duas"><div class="campo"><label>Classe</label><select name="classeId"></select></div><div class="campo"><label>Subclasse</label><select name="subclasseId"></select></div></div>
     </div>
-    <div class="campo"><label>Data</label><input type="date" name="data" value="${o.data}"></div>
+    <div class="campo"><label id="rotData">Data</label><input type="date" name="data" value="${o.data}"></div>
+    <div id="boxBonif" style="display:none">
+      <div class="duas"><div class="campo"><label>Data COM</label><input type="date" name="dataCom" value="${pre.dataCom || o.data}"></div>
+        <div class="campo"><label>Proporção (ações por ação)</label><input name="proporcao" inputmode="decimal" value="${pre.proporcao != null ? fmtNum(pre.proporcao, 4).replace(/0+$/, '') : ''}" placeholder="Ex.: 0,05 = 5%"></div></div>
+      <div class="ajuda" id="ajBonif" style="margin:-6px 0 10px"></div>
+    </div>
     <div class="duas">
       <div class="campo"><label>Quantidade</label><input name="qtd" inputmode="decimal" value="${o.qtd === '' ? '' : fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)}"></div>
-      <div class="campo"><label>Preço unitário (R$)</label><input name="preco" inputmode="decimal" value="${o.preco === '' ? '' : fmtNum(o.preco, 2)}"></div>
+      <div class="campo"><label id="rotPreco">Preço unitário (R$)</label><input name="preco" inputmode="decimal" value="${o.preco === '' ? '' : fmtNum(o.preco, o.tipo === 'bonificacao' ? 4 : 2)}"></div>
     </div>
-    <div class="campo"><label>Taxas e emolumentos (R$)</label><input name="taxas" inputmode="decimal" value="${o.taxas ? fmtNum(o.taxas, 2) : ''}" placeholder="0,00"></div>
+    <div class="campo" id="boxTaxas"><label>Taxas e emolumentos (R$)</label><input name="taxas" inputmode="decimal" value="${o.taxas ? fmtNum(o.taxas, 2) : ''}" placeholder="0,00"></div>
     <div class="resumo-form" id="resOp"></div>
     <div class="erro"></div>
     <button class="btn" data-salvar>${orig ? 'Salvar alterações' : 'Registrar'}</button>
     ${orig ? '<button class="btn perigo" data-excluir style="margin-top:10px">Excluir lançamento</button>' : ''}`;
   abrirFolha(orig ? 'Editar operação' : 'Nova operação', html, (corpo, fechar) => {
+    let qtdBonifEditada = !!orig;
+    corpo.querySelector('[name="qtd"]').addEventListener('input', () => { qtdBonifEditada = true; });
     ligarSegs(corpo, () => atualizar());
     const inT = corpo.querySelector('[name="ticker"]');
     const selTipo = corpo.querySelector('[name="tipoAtivo"]');
@@ -117,10 +125,23 @@ export function formOperacao(id = null, pre = {}) {
       const mostrar = novoTicker(t) && val(corpo, 'tipo') === 'compra';
       if (mostrar && box.style.display === 'none') { selTipo.value = adivinharTipo(t); preencherClasse(); }
       box.style.display = mostrar ? '' : 'none';
-      const qtd = parseNum(val(corpo, 'qtd')), preco = parseNum(val(corpo, 'preco')), taxas = parseNum(val(corpo, 'taxas')) || 0;
+      const bonif = val(corpo, 'tipo') === 'bonificacao';
+      corpo.querySelector('#boxBonif').style.display = bonif ? '' : 'none';
+      corpo.querySelector('#boxTaxas').style.display = bonif ? 'none' : '';
+      corpo.querySelector('#rotPreco').textContent = bonif ? 'Custo atribuído por ação (R$)' : 'Preço unitário (R$)';
+      corpo.querySelector('#rotData').textContent = bonif ? 'Data do crédito' : 'Data';
+      if (bonif) {
+        const prop = parseNum(val(corpo, 'proporcao'));
+        const qCom = t ? qtdNaData(s, t, val(corpo, 'dataCom') || val(corpo, 'data')) : 0;
+        const inQ = corpo.querySelector('[name="qtd"]');
+        if (prop > 0 && qCom > 0 && !qtdBonifEditada) inQ.value = fmtNum(Math.floor(qCom * prop + 1e-9), 0);
+        corpo.querySelector('#ajBonif').textContent = qCom ? `Na data COM: ${fmtNum(qCom, 0)} ações${prop > 0 ? ` × ${fmtNum(prop * 100, 2)}% = ${fmtNum(qCom * prop, 2)} (frações são vendidas em leilão pela empresa)` : ''}` : 'Informe o ticker e a data COM.';
+      }
+      const qtd = parseNum(val(corpo, 'qtd')), preco = parseNum(val(corpo, 'preco')), taxas = bonif ? 0 : parseNum(val(corpo, 'taxas')) || 0;
       const r = corpo.querySelector('#resOp');
       let txt = '';
-      if (qtd > 0 && preco > 0) {
+      if (bonif && qtd > 0) txt += `<div class="l"><span>Valor da bonificação (custo)</span><b>${fmtBRL(qtd * (preco || 0))}</b></div>`;
+      if (!bonif && qtd > 0 && preco > 0) {
         const tot = qtd * preco;
         txt += `<div class="l"><span>Valor da operação</span><b>${fmtBRL(tot)}</b></div>`;
         txt += `<div class="l"><span>${val(corpo, 'tipo') === 'compra' ? 'Custo total (com taxas)' : 'Líquido recebido'}</span><b>${fmtBRL(val(corpo, 'tipo') === 'compra' ? tot + taxas : tot - taxas)}</b></div>`;
@@ -145,13 +166,14 @@ export function formOperacao(id = null, pre = {}) {
         ticker: t, tipo: val(corpo, 'tipo'), data: val(corpo, 'data'),
         qtd: parseNum(val(corpo, 'qtd')), preco: parseNum(val(corpo, 'preco')), taxas: parseNum(val(corpo, 'taxas')) || 0,
       };
+      if (novo.tipo === 'bonificacao') { novo.taxas = 0; if (isNaN(novo.preco)) novo.preco = 0; }
       if (!/^[A-Z0-9]{4,7}$/.test(t)) return setErro(corpo, 'Ticker inválido.');
       if (!novo.data) return setErro(corpo, 'Informe a data.');
       if (novo.data > hojeISO()) return setErro(corpo, 'A data não pode ser futura.');
       if (!(novo.qtd > 0)) return setErro(corpo, 'Quantidade inválida.');
-      if (!(novo.preco > 0)) return setErro(corpo, 'Preço inválido.');
+      if (!(novo.preco > 0) && !(novo.tipo === 'bonificacao' && novo.preco >= 0)) return setErro(corpo, 'Preço inválido.');
       if (novo.taxas < 0) return setErro(corpo, 'Taxas inválidas.');
-      if (novo.tipo === 'venda' && !s.ativos[t]) return setErro(corpo, `Não há compras de ${t} registradas.`);
+      if (novo.tipo !== 'compra' && !s.ativos[t]) return setErro(corpo, `Não há compras de ${t} registradas.`);
       const lista = s.operacoes.filter((x) => x.id !== novo.id).concat(novo);
       const e = validarSequencia(lista);
       if (e) return setErro(corpo, e);
@@ -159,7 +181,7 @@ export function formOperacao(id = null, pre = {}) {
         const ativo = { ticker: t, tipo: selTipo.value, nome: '', classeId: selC.value, subclasseId: selS.value || null, meta: null };
         store.mutate((x) => { x.ativos[t] = ativo; }, { acao: 'inclusão', entidade: 'Ativo', ref: t, descricao: `Ativo ${t} cadastrado (${TIPOS_ATIVO[ativo.tipo]})`, depois: ativo });
       }
-      const desc = `${novo.tipo === 'compra' ? 'Compra' : 'Venda'} de ${fmtNum(novo.qtd, novo.qtd % 1 ? 4 : 0)} ${t} a ${fmtBRL(novo.preco)} em ${fmtData(novo.data)}`;
+      const desc = `${TIPOS_OPERACAO[novo.tipo]} de ${fmtNum(novo.qtd, novo.qtd % 1 ? 4 : 0)} ${t} a ${fmtBRL(novo.preco)} em ${fmtData(novo.data)}`;
       store.mutate((x) => {
         if (orig) x.operacoes[x.operacoes.findIndex((y) => y.id === orig.id)] = novo;
         else x.operacoes.push(novo);
@@ -172,7 +194,7 @@ export function formOperacao(id = null, pre = {}) {
       const lista = s.operacoes.filter((x) => x.id !== orig.id);
       const e = validarSequencia(lista);
       if (e) return setErro(corpo, 'Não é possível excluir: ' + e);
-      if (!(await confirmar('Excluir operação?', `${orig.tipo === 'compra' ? 'Compra' : 'Venda'} de ${fmtNum(orig.qtd, 0)} ${orig.ticker} em ${fmtData(orig.data)}. A exclusão fica registrada no histórico.`, 'Excluir', true))) return;
+      if (!(await confirmar('Excluir operação?', `${TIPOS_OPERACAO[orig.tipo]} de ${fmtNum(orig.qtd, 0)} ${orig.ticker} em ${fmtData(orig.data)}. A exclusão fica registrada no histórico.`, 'Excluir', true))) return;
       store.mutate((x) => { x.operacoes = x.operacoes.filter((y) => y.id !== orig.id); },
         { acao: 'exclusão', entidade: 'Operação', ref: orig.id, descricao: `Exclusão: ${orig.tipo} de ${fmtNum(orig.qtd, 0)} ${orig.ticker} em ${fmtData(orig.data)}`, antes: orig });
       toast('Operação excluída');
@@ -211,6 +233,7 @@ export function formProvento(id = null, pre = {}) {
     ${orig ? '<button class="btn perigo" data-excluir style="margin-top:10px">Excluir provento</button>' : ''}`;
   abrirFolha(orig ? 'Editar provento' : 'Novo provento', html, (corpo, fechar) => {
     let qtdEditada = !!orig;
+    let ultSugTicker = null;
     const montarObj = () => ({
       id: orig?.id || uid(), criadoEm: orig?.criadoEm || new Date().toISOString(),
       ticker: val(corpo, 'ticker').trim().toUpperCase(), tipo: val(corpo, 'tipo'), modo: val(corpo, 'modo'),
@@ -227,17 +250,22 @@ export function formProvento(id = null, pre = {}) {
         corpo.querySelector('#ajQtd').textContent = `Na data COM: ${fmtNum(q, 0)} cotas`;
         if (!qtdEditada && o.modo === 'porCota' && origem !== 'qtd') corpo.querySelector('[name="qtd"]').value = q ? fmtNum(q, 0) : '';
       }
-      // sugestões da base
-      const sug = s.baseDividendos.filter((b) => b.ticker === o.ticker).sort((a, b) => ((b.dataCom || '') > (a.dataCom || '') ? 1 : -1)).slice(0, 6);
-      corpo.querySelector('#sugBase').innerHTML = sug.length && !orig ? `<div class="pequeno muted" style="margin-bottom:6px">Da base de dividendos (toque para preencher):</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${sug.map((b, i) => `<button type="button" class="tag az" data-sug="${i}">${fmtData(b.dataCom)} · ${fmtNum(b.valor, 4)}</button>`).join('')}</div>` : '';
+      // sugestões da base (só redesenha quando o ticker muda, para não perder o toque no iPhone)
+      if (o.ticker !== ultSugTicker) {
+      ultSugTicker = o.ticker;
+      const sug = s.baseDividendos.filter((b) => b.ticker === o.ticker && b.tipo !== 'bonificacao').sort((a, b) => ((b.dataPag || b.dataCom || '') > (a.dataPag || a.dataCom || '') ? 1 : -1)).slice(0, 6);
+      corpo.querySelector('#sugBase').innerHTML = sug.length && !orig ? `<div class="pequeno muted" style="margin-bottom:6px">Da base de dividendos (toque para preencher):</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${sug.map((b, i) => `<button type="button" class="tag az" data-sug="${i}">${fmtData(b.dataPag || b.dataCom)} · ${fmtNum(b.valor, 4)}${b.tipo && b.tipo !== 'dividendo' ? ' · ' + (TIPOS_BASE[b.tipo] || '') : ''}</button>`).join('')}</div>` : '';
       corpo.querySelectorAll('[data-sug]').forEach((b) => b.addEventListener('click', () => {
         const x = sug[Number(b.dataset.sug)];
         corpo.querySelector('[name="dataCom"]').value = x.dataCom || '';
         corpo.querySelector('[name="dataPag"]').value = x.dataPag || x.dataCom || '';
         corpo.querySelector('[name="valorPorCota"]').value = fmtNum(x.valor, 4);
+        const tp = x.tipo === 'dividendo' && s.ativos[o.ticker]?.tipo === 'fii' ? 'rendimento' : x.tipo;
+        if (tp && TIPOS_PROVENTO[tp]) { corpo.querySelector('[name="tipo"]').value = tp; tipoEditado = true; }
         qtdEditada = false;
         atualizar();
       }));
+      }
       const calc = calcularProventos({ ...s, proventos: s.proventos.filter((x) => x.id !== o.id).concat(o) }).find((x) => x.id === o.id);
       corpo.querySelector('#resProv').innerHTML = calc && calc.bruto > 0
         ? `<div class="l"><span>Bruto</span><b>${fmtBRL(calc.bruto)}</b></div><div class="l"><span>IR (${fmtPct(calc.aliquota, 1)})</span><span>${fmtBRL(calc.ir)}</span></div><div class="l"><span>Líquido</span><b class="pos">${fmtBRL(calc.liquido)}</b></div>`
@@ -431,7 +459,7 @@ export function detalheAtivo(ticker) {
     <div class="botoes"><button class="btn sec" data-a="compra">Comprar</button><button class="btn sec" data-a="venda">Vender</button></div>
     <div class="botoes"><button class="btn sec" data-a="provento">Lançar provento</button><button class="btn sec" data-a="editar">Editar ativo</button></div>
     <div class="secao-titulo">Operações</div>
-    <div class="lista">${ops.map((o) => `<div class="item" data-op="${o.id}"><div class="meio"><div class="t1">${o.tipo === 'compra' ? 'Compra' : 'Venda'}</div><div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}${o.taxas ? ` + taxas ${fmtBRL(o.taxas)}` : ''}</div></div><div class="dir"><b class="${o.tipo === 'venda' ? 'neg' : ''}">${fmtBRL(o.qtd * o.preco)}</b></div></div>`).join('') || '<div class="vazio">Sem operações</div>'}</div>
+    <div class="lista">${ops.map((o) => `<div class="item" data-op="${o.id}"><div class="meio"><div class="t1">${TIPOS_OPERACAO[o.tipo]}</div><div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}${o.taxas ? ` + taxas ${fmtBRL(o.taxas)}` : ''}</div></div><div class="dir"><b class="${o.tipo === 'venda' ? 'neg' : ''}">${fmtBRL(o.qtd * o.preco)}</b></div></div>`).join('') || '<div class="vazio">Sem operações</div>'}</div>
     <div class="secao-titulo">Proventos</div>
     <div class="lista">${provs.map((p) => `<div class="item" data-prov="${p.id}"><div class="meio"><div class="t1">${TIPOS_PROVENTO[p.tipo]}</div><div class="t2">Pag. ${fmtData(p.dataPag)}</div></div><div class="dir"><b class="pos">${fmtBRL(p.liquido)}</b></div></div>`).join('') || '<div class="vazio">Sem proventos</div>'}</div>`;
   abrirFolha(esc(ticker), html, (corpo) => {
@@ -528,25 +556,35 @@ export function detalheIRMes(ym) {
 export function formBase(id = null) {
   const s = st();
   const orig = id ? s.baseDividendos.find((b) => b.id === id) : null;
-  const b = orig ? deepClone(orig) : { ticker: '', dataRef: '', valor: '', dataCom: hojeISO(), dataPag: hojeISO() };
+  const b = orig ? deepClone(orig) : { ticker: '', tipo: 'dividendo', dataRef: '', valor: '', dataCom: hojeISO(), dataPag: hojeISO() };
   const html = `
     <div class="campo"><label>Ticker</label><input name="ticker" list="dlBase" value="${esc(b.ticker)}" autocapitalize="characters" autocomplete="off"></div>
     ${datalist('dlBase', tickersConhecidos())}
-    <div class="campo"><label>Valor por cota (R$)</label><input name="valor" inputmode="decimal" value="${b.valor !== '' ? fmtNum(Number(b.valor), 6).replace(/0+$/, '').replace(/,$/, ',00') : ''}"></div>
+    <div class="campo"><label>Tipo</label><select name="tipo">${Object.entries(TIPOS_BASE).map(([k, v]) => `<option value="${k}" ${k === (b.tipo || 'dividendo') ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="campo"><label id="rotValorBase">${b.tipo === 'bonificacao' ? 'Proporção (ações recebidas por ação)' : 'Valor por cota (R$)'}</label><input name="valor" inputmode="decimal" value="${b.valor !== '' ? fmtNum(Number(b.valor), 6).replace(/0+$/, '').replace(/,$/, ',00') : ''}"></div>
     <div class="duas"><div class="campo"><label>Data COM</label><input type="date" name="dataCom" value="${b.dataCom || ''}"></div>
       <div class="campo"><label>Data de pagamento</label><input type="date" name="dataPag" value="${b.dataPag || ''}"></div></div>
-    <div class="campo"><label>Data de referência (opcional)</label><input type="date" name="dataRef" value="${b.dataRef || ''}"><div class="ajuda">Mês de referência, como na coluna "Data Ref" da planilha.</div></div>
     <div class="erro"></div>
+    ${orig && b.tipo === 'bonificacao' ? '<button class="btn sec" data-bonif style="margin-bottom:8px">Lançar esta bonificação na carteira</button>' : ''}
     <button class="btn" data-salvar>${orig ? 'Salvar alterações' : 'Adicionar registro'}</button>
     ${orig ? '<button class="btn perigo" data-excluir style="margin-top:10px">Excluir registro</button>' : ''}`;
   abrirFolha(orig ? 'Editar registro da base' : 'Novo registro da base', html, (corpo, fechar) => {
+    corpo.querySelector('[name="tipo"]').addEventListener('change', (e) => {
+      corpo.querySelector('#rotValorBase').textContent = e.target.value === 'bonificacao' ? 'Proporção (ações recebidas por ação)' : 'Valor por cota (R$)';
+    });
+    corpo.querySelector('[data-bonif]')?.addEventListener('click', () => {
+      formOperacao(null, { tipo: 'bonificacao', ticker: orig.ticker, data: orig.dataPag || orig.dataCom, dataCom: orig.dataCom || orig.dataPag, proporcao: orig.valor });
+    });
     corpo.querySelector('[data-salvar]').addEventListener('click', () => {
       const novo = {
         id: orig?.id || uid(), ticker: val(corpo, 'ticker').trim().toUpperCase(), valor: parseNum(val(corpo, 'valor')),
-        dataCom: val(corpo, 'dataCom') || null, dataPag: val(corpo, 'dataPag') || null, dataRef: val(corpo, 'dataRef') || null,
+        dataCom: val(corpo, 'dataCom') || null, dataPag: val(corpo, 'dataPag') || null, tipo: val(corpo, 'tipo'),
+        ...(orig?.dataRef ? { dataRef: orig.dataRef } : {}),
       };
+      if (orig && orig.tipo !== novo.tipo) novo.tipoEditado = true;
+      else if (orig?.tipoEditado) novo.tipoEditado = true;
       if (!/^[A-Z0-9]{4,7}$/.test(novo.ticker)) return setErro(corpo, 'Ticker inválido.');
-      if (!(novo.valor > 0)) return setErro(corpo, 'Valor por cota inválido.');
+      if (!(novo.valor > 0)) return setErro(corpo, novo.tipo === 'bonificacao' ? 'Proporção inválida.' : 'Valor por cota inválido.');
       if (!novo.dataCom && !novo.dataPag) return setErro(corpo, 'Informe a data COM ou a de pagamento.');
       store.mutate((x) => {
         if (orig) x.baseDividendos[x.baseDividendos.findIndex((y) => y.id === orig.id)] = novo;

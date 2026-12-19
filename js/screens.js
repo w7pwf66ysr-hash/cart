@@ -1,7 +1,7 @@
 // Telas principais
 import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, fmtDataHoraCompleta, esc, mesOf, addDias } from './util.js';
 import { ICONES, grafico, CORES } from './ui.js';
-import { seriesMensais, proventosPorMes, alocacao, apuracaoIR, TIPOS_ATIVO, TIPOS_PROVENTO, INDEXADORES } from './calc.js';
+import { seriesMensais, proventosPorMes, alocacao, apuracaoIR, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, TIPOS_BASE, INDEXADORES } from './calc.js';
 
 const cls = (v) => (v > 0.0000001 ? 'pos' : v < -0.0000001 ? 'neg' : '');
 const sinal = (v) => (v > 0 ? '+' : '');
@@ -44,6 +44,18 @@ export function telaInicio(ctx) {
   h += `<div class="secao-titulo">Valorização por mês</div><div class="card"><div class="grafico"><canvas id="gValorizacao"></canvas></div></div>`;
   h += `<div class="secao-titulo">Rentabilidade acumulada × CDI × Ibovespa</div><div class="card"><div class="grafico"><canvas id="gComparacao"></canvas></div></div>`;
   h += `<div class="secao-titulo">Distribuição por classe</div><div class="card"><div class="grafico"><canvas id="gClasses"></canvas></div></div>`;
+  const classesComValor = Object.values(res.porClasse).filter((c) => c.valor > 0);
+  if (classesComValor.length) {
+    h += `<div class="secao-titulo">Distribuição por subclasse</div><div class="grade-roscas">${classesComValor.map((c, i) => `
+      <div class="card"><div class="classe-cab"><b>${esc(c.nome)}</b><span class="pequeno muted">${fmtPct(c.pct, 1)} da carteira</span></div><div class="grafico baixo"><canvas id="gSub${i}"></canvas></div></div>`).join('')}</div>`;
+  }
+  const top = res.ativos.slice().sort((a, b) => b.valor - a.valor).slice(0, 8);
+  if (top.length) {
+    h += `<div class="secao-titulo"><span>Maiores posições</span><a href="#" data-action="nav" data-rota="carteira" class="pequeno">ver carteira ›</a></div><div class="lista">${top.map((a) => `
+      <div class="item" data-action="tickerDet" data-t="${esc(a.ticker)}">${avatar(a.tipo, a.ticker.slice(0, 4))}
+        <div class="meio"><div class="t1">${esc(a.ticker)}</div><div class="t2">${esc(a.subclasseNome)} · ${fmtPct(a.pctCarteira, 1)} da carteira</div></div>
+        <div class="dir"><div class="t1">${s(fmtBRL(a.valor))}</div><div class="pequeno ${cls(a.lucroPct)}">${sinal(a.lucroPct)}${fmtPct(a.lucroPct)}</div></div></div>`).join('')}</div>`;
+  }
 
   const montar = () => {
     const snaps = Object.keys(state.snapshots).sort().slice(-365);
@@ -72,7 +84,7 @@ export function telaInicio(ctx) {
     for (let i = 11; i >= 0; i--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); meses.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }
     grafico('gProventos', {
       type: 'bar',
-      data: { labels: meses.map(fmtMes), datasets: Object.entries(TIPOS_PROVENTO).map(([k, nome], i) => ({ label: nome, data: meses.map((m) => pm[m]?.[k] || 0), backgroundColor: ['#22c55e', '#f5b942', '#14b8a6', '#a78bfa'][i], stack: 'p' })) },
+      data: { labels: meses.map(fmtMes), datasets: Object.entries(TIPOS_PROVENTO).map(([k, nome], i) => ({ label: nome, data: meses.map((m) => pm[m]?.[k] || 0), backgroundColor: ['#22c55e', '#f5b942', '#14b8a6', '#fb923c', '#a78bfa'][i], stack: 'p' })) },
       options: { scales: { x: { stacked: true }, y: { stacked: true } } },
     });
     grafico('gValorizacao', {
@@ -100,45 +112,17 @@ export function telaInicio(ctx) {
       data: { labels: pc.map((c) => c.nome), datasets: [{ data: pc.map((c) => c.valor), backgroundColor: CORES, borderColor: '#152038', borderWidth: 2 }] },
       options: { cutout: '62%', plugins: { legend: { position: 'right' }, tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(it.parsed / res.patrimonio)})` } } } },
     });
+    classesComValor.forEach((c, i) => {
+      const subs = Object.entries(c.subs).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+      grafico(`gSub${i}`, {
+        type: 'doughnut',
+        data: { labels: subs.map(([n]) => n), datasets: [{ data: subs.map(([, v]) => v), backgroundColor: CORES, borderColor: '#152038', borderWidth: 2 }] },
+        options: { cutout: '58%', plugins: { legend: { position: 'right', labels: { generateLabels: (ch) => ch.data.labels.map((l, k) => ({ text: `${l} ${fmtPct(ch.data.datasets[0].data[k] / c.valor, 0)}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
+          tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(it.parsed / c.valor, 1)} da classe · ${fmtPct(it.parsed / res.patrimonio, 1)} da carteira)` } } } },
+      });
+    });
   };
   return { html: h, montar };
-}
-
-// ============================================================ CARTEIRA
-export function telaCarteira(ctx) {
-  const { res, ui } = ctx;
-  const f = ui.filtroCarteira || 'todos';
-  const filtros = { todos: 'Todos', acao: 'Ações', fii: 'FIIs', etf: 'ETFs', rf: 'Renda fixa' };
-  let h = `<div class="seg">${Object.entries(filtros).map(([k, v]) => `<button class="${f === k ? 'ativo' : ''}" data-action="filtro" data-f="${k}">${v}</button>`).join('')}</div>`;
-  const ativos = res.ativos.filter((a) => f === 'todos' || a.tipo === f).sort((a, b) => b.valor - a.valor);
-  const rfs = f === 'todos' || f === 'rf' ? res.rfs.slice().sort((a, b) => b.valor - a.valor) : [];
-  const total = ativos.reduce((x, a) => x + a.valor, 0) + rfs.reduce((x, r) => x + r.valor, 0);
-  const custo = ativos.reduce((x, a) => x + a.custo, 0) + rfs.reduce((x, r) => x + r.custo, 0);
-  h += `<div class="grade" style="margin-bottom:10px"><div class="mini"><div class="r">Valor</div><div class="v">${s(fmtBRL(total))}</div></div><div class="mini"><div class="r">Resultado</div><div class="v ${cls(total - custo)}">${s(fmtBRL(total - custo))}</div><div class="s">${fmtPct(custo ? total / custo - 1 : 0)}</div></div></div>`;
-
-  if (!ativos.length && !rfs.length) return { html: h + `<div class="card vazio">Nada por aqui ainda.</div>` };
-  if (ativos.length) {
-    h += `<div class="lista">${ativos.map((a) => `
-      <div class="item" data-action="ativo" data-t="${esc(a.ticker)}">
-        ${avatar(a.tipo, a.ticker.slice(0, 4))}
-        <div class="meio"><div class="t1">${esc(a.ticker)} <span class="tag">${TIPOS_ATIVO[a.tipo]}</span></div>
-          <div class="t2">${fmtNum(a.qtd, a.qtd % 1 ? 4 : 0)} × ${fmtBRL(a.preco)}${a.semCotacao ? ' <span class="tag am">sem cotação</span>' : ''} · PM ${fmtBRL(a.pm)}</div>
-          <div class="t2">${esc(a.subclasseNome)} · ${fmtPct(a.pctCarteira, 1)} da carteira · DY ${fmtPct(a.dy12m, 1)}</div></div>
-        <div class="dir"><div class="t1">${s(fmtBRL(a.valor))}</div><div class="pequeno ${cls(a.lucro)}">${sinal(a.lucroPct)}${fmtPct(a.lucroPct)}</div>
-          ${a.variacaoDia != null ? `<div class="pequeno ${cls(a.variacaoDia)}">dia ${sinal(a.variacaoDia)}${fmtPct(a.variacaoDia)}</div>` : ''}</div>
-      </div>`).join('')}</div>`;
-  }
-  if (rfs.length) {
-    h += `<div class="secao-titulo">Renda fixa</div><div class="lista">${rfs.map((r) => `
-      <div class="item" data-action="rf" data-id="${r.id}">
-        ${avatar('rf', 'RF')}
-        <div class="meio"><div class="t1">${esc(r.nome)}</div>
-          <div class="t2">${INDEXADORES[r.indexador]} ${fmtNum(Number(r.taxa), 2)}${r.indexador === 'pos' ? '% CDI' : '% a.a.'} · vence ${fmtData(r.vencimento)}${r.av.vencido ? ' <span class="tag am">vencido</span>' : ''}</div>
-          <div class="t2">${esc(r.subclasseNome)} · IR ${fmtPct(r.av.aliquota, 1)} · ${fmtPct(r.pctCarteira, 1)} da carteira</div></div>
-        <div class="dir"><div class="t1">${s(fmtBRL(r.valor))}</div><div class="pequeno pos">+${fmtBRL(r.av.rendimentoLiquido)}</div><div class="pequeno muted">líquido</div></div>
-      </div>`).join('')}</div>`;
-  }
-  return { html: h };
 }
 
 // ============================================================ PROVENTOS
@@ -150,9 +134,14 @@ export function telaProventos(ctx) {
     <div class="mini"><div class="r">No mês</div><div class="v pos">${s(fmtBRL(res.proventosMes))}</div></div>
     <div class="mini"><div class="r">Últimos 12 meses</div><div class="v">${s(fmtBRL(res.proventos12m))}</div><div class="s">média ${s(fmtBRL(res.mediaProventos12m))}</div></div></div>`;
 
+  let montar = null;
   if (aba === 'lista') {
     const provs = res.proventos.slice().sort((a, b) => ((b.dataPag || b.dataCom) > (a.dataPag || a.dataCom) ? 1 : -1));
     if (!provs.length) return { html: h + `<div class="card vazio"><div class="grande">💰</div>Nenhum provento lançado.<br>Use o botão <b>+</b> → Provento.</div>` };
+    const g = graficosProventos(ctx);
+    h += g.html;
+    montar = g.montar;
+    h += `<div class="secao-titulo" style="margin-top:26px">Lançamentos de proventos</div>`;
     const porMes = {};
     provs.forEach((p) => (porMes[mesOf(p.dataPag || p.dataCom)] ||= []).push(p));
     for (const [ym, lista] of Object.entries(porMes)) {
@@ -160,7 +149,7 @@ export function telaProventos(ctx) {
       h += `<div class="secao-titulo"><span>${fmtMes(ym)}${ym > mesOf(hoje) ? ' (a receber)' : ''}</span><span>${s(fmtBRL(tot))}</span></div><div class="lista">${lista.map((p) => `
         <div class="item" data-action="provento" data-id="${p.id}">
           ${avatar(state.ativos[p.ticker]?.tipo || 'acao', p.ticker.slice(0, 4))}
-          <div class="meio"><div class="t1">${esc(p.ticker)} <span class="tag">${TIPOS_PROVENTO[p.tipo]}</span></div>
+          <div class="meio"><div class="t1"><span class="tk-link" data-action="tickerDet" data-t="${esc(p.ticker)}">${esc(p.ticker)}</span> <span class="tag">${TIPOS_PROVENTO[p.tipo] || p.tipo}</span></div>
           <div class="t2">Pag. ${fmtData(p.dataPag)} · COM ${fmtData(p.dataCom)}${p.modo === 'porCota' ? ` · ${fmtNum(p.qtd, 0)} × ${fmtBRL(Number(p.valorPorCota))}` : ''}</div></div>
           <div class="dir"><div class="t1 pos">${s(fmtBRL(p.liquido))}</div>${p.ir > 0 ? `<div class="pequeno muted">IR ${fmtBRL(p.ir)}</div>` : ''}</div>
         </div>`).join('')}</div>`;
@@ -175,7 +164,7 @@ export function telaProventos(ctx) {
     const lista = Object.values(m).sort((a, b) => b.d12 - a.d12 || b.total - a.total);
     h += `<div class="card rolavel"><table class="tabela"><thead><tr><th>Ativo</th><th class="n">12 meses</th><th class="n">Total</th><th class="n">DY 12m</th><th class="n">YoC</th></tr></thead><tbody>${lista.map((o) => {
       const a = res.ativos.find((x) => x.ticker === o.ticker);
-      return `<tr><td><b>${esc(o.ticker)}</b></td><td class="n">${s(fmtBRL(o.d12))}</td><td class="n">${s(fmtBRL(o.total))}</td><td class="n">${a ? fmtPct(a.dy12m, 1) : '—'}</td><td class="n">${a ? fmtPct(a.yoc, 1) : '—'}</td></tr>`;
+      return `<tr data-action="tickerDet" data-t="${esc(o.ticker)}" style="cursor:pointer"><td><b class="tk-link">${esc(o.ticker)}</b></td><td class="n">${s(fmtBRL(o.d12))}</td><td class="n">${s(fmtBRL(o.total))}</td><td class="n">${a ? fmtPct(a.dy12m, 1) : '—'}</td><td class="n">${a ? fmtPct(a.yoc, 1) : '—'}</td></tr>`;
     }).join('') || '<tr><td colspan="5" class="muted">Sem proventos</td></tr>'}</tbody></table>
     <div class="pequeno muted" style="margin-top:8px">DY 12m e YoC usam os valores por cota da base de dividendos e dos seus lançamentos.</div></div>`;
   } else {
@@ -184,11 +173,66 @@ export function telaProventos(ctx) {
     h += `<div class="campo"><input id="buscaBase" placeholder="Filtrar por ticker (ex.: MXRF11)" value="${esc(ui.buscaBase || '')}" autocapitalize="characters"></div>
       <div class="pequeno muted" style="margin:0 4px 8px">${state.baseDividendos.length} registros. Usados para sugerir valores ao lançar proventos e para o DY. Toque numa linha para alterar ou excluir.</div>
       <button class="btn sec" data-action="baseItem" style="margin-bottom:10px">+ Adicionar registro</button>
-      <div class="card rolavel"><table class="tabela"><thead><tr><th>Ticker</th><th>Data COM</th><th>Pagamento</th><th class="n">R$/cota</th></tr></thead><tbody>
-      ${base.slice(0, 300).map((b) => `<tr data-action="baseItem" data-id="${b.id}" style="cursor:pointer"><td>${esc(b.ticker)}</td><td>${fmtData(b.dataCom)}</td><td>${fmtData(b.dataPag)}</td><td class="n">${fmtNum(b.valor, 4)} ›</td></tr>`).join('')}
+      <div class="card rolavel"><table class="tabela"><thead><tr><th>Ticker</th><th>Tipo</th><th>Data COM</th><th>Pagamento</th><th class="n">R$/cota</th></tr></thead><tbody>
+      ${base.slice(0, 300).map((b) => `<tr data-action="baseItem" data-id="${b.id}" style="cursor:pointer"><td>${esc(b.ticker)}</td><td class="pequeno">${TIPOS_BASE[b.tipo] || '—'}</td><td>${fmtData(b.dataCom)}</td><td>${fmtData(b.dataPag)}</td><td class="n">${fmtNum(b.valor, 4)} ›</td></tr>`).join('')}
       </tbody></table>${base.length > 300 ? `<div class="pequeno muted">Mostrando 300 de ${base.length}. Filtre por ticker.</div>` : ''}</div>`;
   }
-  return { html: h };
+  return { html: h, montar };
+}
+
+// ---------------------------------------------------------------- Gráficos de proventos
+function graficosProventos(ctx) {
+  const { state, res, ui, hoje } = ctx;
+  const recebidos = res.proventos.filter((p) => (p.dataPag || p.dataCom) <= hoje);
+  const anoAtual = hoje.slice(0, 4);
+  const anos = [...new Set(recebidos.map((p) => (p.dataPag || p.dataCom).slice(0, 4)))].sort().reverse();
+  if (!anos.includes(anoAtual)) anos.unshift(anoAtual);
+  const sel = (ui.anosProv && ui.anosProv.length ? ui.anosProv : [anoAtual]).filter((a) => anos.includes(a));
+  const ini = ui.provIni || `${anoAtual}-01`;
+  const fim = ui.provFim || mesOf(hoje);
+  const noPeriodo = recebidos.filter((p) => { const m = mesOf(p.dataPag || p.dataCom); return m >= ini && m <= fim; });
+  const totPer = noPeriodo.reduce((x, p) => x + p.liquido, 0);
+  const html = `
+    <div class="secao-titulo">Recebido por mês</div>
+    <div class="card">
+      <div class="chips">${anos.map((a) => `<button class="chip ${sel.includes(a) ? 'ativo' : ''}" data-action="anoProv" data-ano="${a}">${a}</button>`).join('')}</div>
+      <div class="grafico"><canvas id="gProvAnos"></canvas></div>
+      <div class="pequeno muted">${sel.map((a) => `${a}: ${fmtBRL(recebidos.filter((p) => (p.dataPag || p.dataCom).startsWith(a)).reduce((x, p) => x + p.liquido, 0))}`).join(' · ')}</div>
+    </div>
+    <div class="secao-titulo">Contribuição nos proventos</div>
+    <div class="card">
+      <div class="duas"><div class="campo" style="margin:0"><label>De</label><input type="month" id="provIni" value="${ini}"></div><div class="campo" style="margin:0"><label>Até</label><input type="month" id="provFim" value="${fim}"></div></div>
+      <div class="pequeno muted" style="margin-top:6px">Total no período: <b>${s(fmtBRL(totPer))}</b> · use o mesmo mês nos dois campos para ver um mês só</div>
+    </div>
+    <div class="grade-roscas">
+      <div class="card"><b>Por classe</b><div class="grafico baixo"><canvas id="gProvClasse"></canvas></div></div>
+      <div class="card"><b>Por subclasse</b><div class="grafico baixo"><canvas id="gProvSub"></canvas></div></div>
+    </div>
+    <div class="card"><b>Por ativo</b> <span class="pequeno muted">(toque para ver o ativo)</span><div class="grafico alto"><canvas id="gProvAtivo"></canvas></div></div>`;
+  const montar = () => {
+    const nomes = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+    grafico('gProvAnos', {
+      type: 'bar',
+      data: { labels: nomes, datasets: sel.slice().sort().map((a, i) => ({ label: a, backgroundColor: CORES[(anos.length - anos.indexOf(a) - 1) % CORES.length],
+        data: nomes.map((_, m) => recebidos.filter((p) => (p.dataPag || p.dataCom).slice(0, 7) === `${a}-${String(m + 1).padStart(2, '0')}`).reduce((x, p) => x + p.liquido, 0)) })) },
+      options: { plugins: { tooltip: { callbacks: { label: (it) => `${it.dataset.label}: ${fmtBRL(it.parsed.y)}` } } } },
+    });
+    const classeDe = (t) => { const a = state.ativos[t] || {}; const cid = a.classeId || state.config.classePadrao[a.tipo || 'acao']; const c = state.config.classes.find((x) => x.id === cid); return { c, sub: c?.subclasses.find((x) => x.id === a.subclasseId) }; };
+    const soma = (fn) => { const m = {}; noPeriodo.forEach((p) => { const k = fn(p); m[k] = (m[k] || 0) + p.liquido; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+    const rosca = (id, pares, onClick) => grafico(id, {
+      type: 'doughnut',
+      data: { labels: pares.map(([k]) => k), datasets: [{ data: pares.map(([, v]) => v), backgroundColor: pares.map((_, i) => CORES[i % CORES.length]), borderColor: '#152038', borderWidth: 2 }] },
+      options: { cutout: '58%', onClick: onClick ? (e, els) => { if (els[0]) onClick(pares[els[0].index][0]); } : undefined,
+        plugins: { legend: { position: 'right', labels: { generateLabels: (ch) => ch.data.labels.map((l, k) => ({ text: `${l} ${fmtPct(totPer ? ch.data.datasets[0].data[k] / totPer : 0, 1)}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
+          tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(totPer ? it.parsed / totPer : 0, 1)})` } } } },
+    });
+    rosca('gProvClasse', soma((p) => classeDe(p.ticker).c?.nome || 'Sem classe'));
+    rosca('gProvSub', soma((p) => classeDe(p.ticker).sub?.nome || 'Sem subclasse'));
+    let porAtivo = soma((p) => p.ticker);
+    if (porAtivo.length > 15) porAtivo = [...porAtivo.slice(0, 14), ['Outros', porAtivo.slice(14).reduce((x, [, v]) => x + v, 0)]];
+    rosca('gProvAtivo', porAtivo, (t) => { if (t !== 'Outros') ctx.abrirTicker?.(t); });
+  };
+  return { html, montar };
 }
 
 // ============================================================ ALOCAÇÃO (KRAKEN)
@@ -236,7 +280,7 @@ export function telaMais() {
       <div class="menu-item" data-action="exportar"><div class="ic">${ICONES.exportar}</div><div class="tx">Exportar para Excel<small>Posição atual, lançamentos, IR e histórico (.xlsx)</small></div><span class="seta">›</span></div>
       ${item('config', 'config', 'Configurações', 'Google Drive, cotações, alíquotas, classes')}
     </div>
-    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.1</div>`,
+    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.2</div>`,
   };
 }
 
@@ -287,7 +331,7 @@ export function telaLancamentos(ctx) {
   const totC = ops.filter((o) => o.tipo === 'compra').reduce((x, o) => x + o.qtd * o.preco + (Number(o.taxas) || 0), 0);
   const totV = ops.filter((o) => o.tipo === 'venda').reduce((x, o) => x + o.qtd * o.preco - (Number(o.taxas) || 0), 0);
   let h = `<div class="campo"><input id="buscaLanc" placeholder="Filtrar por ticker (ex.: PETR4)" value="${esc(ui.buscaLanc || '')}" autocapitalize="characters"></div>
-    <div class="seg">${[['todos', 'Todos'], ['compra', 'Compras'], ['venda', 'Vendas']].map(([k, v]) => `<button class="${f === k ? 'ativo' : ''}" data-action="filtroLanc" data-f="${k}">${v}</button>`).join('')}</div>
+    <div class="seg">${[['todos', 'Todos'], ['compra', 'Compras'], ['venda', 'Vendas'], ['bonificacao', 'Bonificações']].map(([k, v]) => `<button class="${f === k ? 'ativo' : ''}" data-action="filtroLanc" data-f="${k}">${v}</button>`).join('')}</div>
     <div class="grade" style="margin-bottom:10px">
       <div class="mini"><div class="r">Compras</div><div class="v">${s(fmtBRL(totC))}</div><div class="s">${ops.filter((o) => o.tipo === 'compra').length} lançamentos</div></div>
       <div class="mini"><div class="r">Vendas</div><div class="v">${s(fmtBRL(totV))}</div><div class="s">${ops.filter((o) => o.tipo === 'venda').length} lançamentos</div></div></div>`;
@@ -298,7 +342,7 @@ export function telaLancamentos(ctx) {
     h += `<div class="secao-titulo"><span>${fmtMes(ym)}</span><span>${lista.length}</span></div><div class="lista">${lista.map((o) => `
       <div class="item" data-action="operacao" data-id="${o.id}">
         ${avatar(state.ativos[o.ticker]?.tipo || 'acao', o.ticker.slice(0, 4))}
-        <div class="meio"><div class="t1">${esc(o.ticker)} <span class="tag ${o.tipo === 'venda' ? 'am' : 'az'}">${o.tipo === 'compra' ? 'Compra' : 'Venda'}</span>${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div>
+        <div class="meio"><div class="t1">${esc(o.ticker)} <span class="tag ${o.tipo === 'venda' ? 'am' : 'az'}">${TIPOS_OPERACAO[o.tipo] || o.tipo}</span>${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div>
           <div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}${o.taxas ? ` · taxas ${fmtBRL(o.taxas)}` : ''}</div></div>
         <div class="dir"><div class="t1 ${o.tipo === 'venda' ? 'neg' : ''}">${s(fmtBRL(o.qtd * o.preco))}</div><div class="pequeno muted">›</div></div>
       </div>`).join('')}</div>`;

@@ -61,6 +61,7 @@ export function telaConfig() {
     <div class="duas">${campoPct('irrfVenda', 'IRRF sobre vendas', al.irrfVenda)}${campoNum('darfMinimo', 'DARF mínimo (R$)', al.darfMinimo)}</div>
     <div class="duas">${campoPct('jcp', 'IRRF sobre JCP', al.jcp)}${campoPct('rendimentosFii', 'IR sobre rendimentos de FII', al.rendimentosFii)}</div>
     <div class="duas">${campoPct('dividendos', 'IRRF dividendos (acima do limite)', al.dividendos)}${campoNum('dividendosLimite', 'Limite mensal por empresa (R$)', al.dividendosLimite)}</div>
+    <div class="duas">${campoPct('rendTrib', 'IRRF "Rend. tributável"', al.rendTrib ?? 0.175, 'Confira no informe da empresa')}${campoPct('bonificacao', 'IR sobre bonificação', al.bonificacao ?? 0, 'Isenta: vai ao custo de aquisição')}</div>
     <label class="pequeno muted" style="font-weight:600">Tabela regressiva da renda fixa</label>
     <div class="duas" style="margin-top:6px">${al.rfTabela.map((f, i) => campoPct(`rf${i}`, f.ate == null ? `Acima de ${al.rfTabela[i - 1]?.ate ?? 0} dias` : `Até ${f.ate} dias`, f.aliq)).join('')}</div>
     <div class="botoes"><button class="btn sec" data-c="padraoAliq">Restaurar padrão</button><button class="btn" data-c="salvarAliq">Salvar alíquotas</button></div>
@@ -182,7 +183,7 @@ export function telaConfig() {
             const n = (k) => parseNum(v('cfgAliq', k));
             novo = {
               ...antes, acoes: p('acoes'), etf: p('etf'), fii: p('fii'), isencaoAcoes: n('isencaoAcoes'), irrfVenda: p('irrfVenda'), darfMinimo: n('darfMinimo'),
-              jcp: p('jcp'), rendimentosFii: p('rendimentosFii'), dividendos: p('dividendos'), dividendosLimite: n('dividendosLimite'),
+              jcp: p('jcp'), rendimentosFii: p('rendimentosFii'), rendTrib: p('rendTrib'), bonificacao: p('bonificacao'), dividendos: p('dividendos'), dividendosLimite: n('dividendosLimite'),
               rfTabela: antes.rfTabela.map((f, i) => ({ ...f, aliq: p(`rf${i}`) })),
             };
             const invalido = Object.entries(novo).some(([k, x]) => k !== 'rfTabela' && (isNaN(x) || x < 0)) || novo.rfTabela.some((f) => isNaN(f.aliq) || f.aliq < 0 || f.aliq > 1);

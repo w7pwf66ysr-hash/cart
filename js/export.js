@@ -1,5 +1,5 @@
 // Exportação para Excel (.xlsx) com SheetJS (carregado em vendor/xlsx.mini.min.js)
-import { posicoes, calcularProventos, avaliarRF, apuracaoIR, relatorioAnual, TIPOS_ATIVO, TIPOS_PROVENTO, INDEXADORES } from './calc.js';
+import { posicoes, calcularProventos, avaliarRF, apuracaoIR, relatorioAnual, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, INDEXADORES } from './calc.js';
 import { fmtDataHora, fmtDataHoraCompleta, hojeISO } from './util.js';
 
 const dataBR = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
@@ -41,7 +41,7 @@ export function exportarCarteira(state, res) {
 
   aba(wb, 'Operações', [
     ['Data', 'Ticker', 'Operação', 'Quantidade', 'Preço', 'Taxas', 'Total'],
-    ...state.operacoes.slice().sort((a, b) => (a.data < b.data ? -1 : 1)).map((o) => [dataBR(o.data), o.ticker, o.tipo === 'compra' ? 'Compra' : 'Venda', o.qtd, o.preco, Number(o.taxas) || 0, r2(o.qtd * o.preco + (o.tipo === 'compra' ? 1 : -1) * (Number(o.taxas) || 0))]),
+    ...state.operacoes.slice().sort((a, b) => (a.data < b.data ? -1 : 1)).map((o) => [dataBR(o.data), o.ticker, TIPOS_OPERACAO[o.tipo] || o.tipo, o.qtd, o.preco, Number(o.taxas) || 0, r2(o.qtd * o.preco + (o.tipo === 'venda' ? -1 : 1) * (Number(o.taxas) || 0))]),
   ], [11, 10, 9, 11, 10, 9, 12]);
 
   const provs = calcularProventos(state).sort((a, b) => ((a.dataPag || a.dataCom) < (b.dataPag || b.dataCom) ? -1 : 1));
@@ -88,10 +88,15 @@ export function exportarIRAnual(state, ano) {
     ...tab('Dividendos', 'Rendimentos Isentos, código 09', rel.dividendos),
     ...tab('Rendimentos de FII', 'Rendimentos Isentos, código 99 (Outros)', rel.rendimentosFii),
     ['Lucro em vendas de ações até o limite mensal de isenção — Rendimentos Isentos, código 20', r2(rel.vendasIsentas)],
+    [],
+    ['Bonificações em ações — Rendimentos Isentos, código 18 (somar o valor ao custo em Bens e Direitos)'],
+    ['Ticker', 'Data', 'Quantidade', 'Custo por ação', 'Valor'],
+    ...rel.bonificacoes.map((b) => [b.ticker, dataBR(b.data), b.qtd, b.custoUnit, r2(b.valor)]),
   ], [60, 12, 12, 12]);
   aba(wb, 'Tributação exclusiva', [
     ...tab('Juros sobre capital próprio', 'Tributação Exclusiva, código 10', rel.jcp),
     ...tab('Dividendos com retenção na fonte', 'conferir informe de rendimentos', rel.dividendosRetidos),
+    ...tab('Rendimentos tributáveis pagos por empresas (Rend. Trib.)', 'conferir informe de rendimentos', rel.rendTrib),
     ['Renda fixa — rendimentos de resgates (Tributação Exclusiva, código 06)'],
     ['Título', 'Emissor', 'Data', 'Rendimento bruto', 'IR', 'Líquido'],
     ...rel.rfRendimentos.map((r) => [r.titulo, r.emissor, dataBR(r.data), r2(r.bruto), r2(r.ir), r2(r.liquido)]),

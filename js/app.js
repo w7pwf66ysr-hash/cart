@@ -5,13 +5,17 @@ import * as api from './api.js';
 import { resumo, snapshotHoje, posicoes } from './calc.js';
 import { hojeISO, fmtDataHora, addDias, fmtBRL, parseNum, esc, uid, isoOf } from './util.js';
 import { ICONES, destruirGraficos, toast, abrirFolha, folhaAberta } from './ui.js';
-import { telaInicio, telaCarteira, telaProventos, telaAlocacao, telaMais, telaIR, telaHistorico, telaLancamentos } from './screens.js';
+import { telaInicio, telaProventos, telaAlocacao, telaMais, telaIR, telaHistorico, telaLancamentos } from './screens.js';
+import { telaCarteira } from './carteira.js';
+import { initDetalhes, telaTicker, folhaAnoAno, folhaRanking } from './detalhes.js';
+import * as formsMod from './forms.js';
 import { initForms, menuNovo, detalheAtivo, detalheRF, formProvento, detalheIRMes, formOperacao, formBase } from './forms.js';
 import { initConfig, telaConfig } from './config.js';
 import { exportarCarteira, exportarIRAnual } from './export.js';
-import { initImportar, telaImportar } from './importar.js';
+import { initImportar, telaImportar, mesclarBase } from './importar.js';
 
-const ui = { rota: 'inicio', filtroCarteira: 'todos', abaProventos: 'lista', aporte: 0, buscaBase: '', buscaLanc: '', filtroLanc: 'todos' };
+const ui = { rota: 'inicio', filtroCarteira: 'todos', abaProventos: 'lista', aporte: 0, buscaBase: '', buscaLanc: '', filtroLanc: 'todos', ticker: null, voltarTicker: null, anosProv: null, provIni: null, provFim: null, simValor: 1000, simAnos: 5 };
+const valorDe = (x) => (typeof x === 'function' ? x() : x);
 const ROTAS = {
   inicio: { titulo: 'Carteira de investimentos', tela: telaInicio },
   carteira: { titulo: 'Carteira', tela: telaCarteira },
@@ -23,6 +27,7 @@ const ROTAS = {
   config: { titulo: 'Configurações', tela: telaConfig, voltar: 'mais' },
   importar: { titulo: 'Importar dados', tela: telaImportar, voltar: 'mais' },
   lancamentos: { titulo: 'Lançamentos', tela: telaLancamentos, voltar: 'mais' },
+  ticker: { titulo: () => ui.ticker || 'Ativo', tela: telaTicker, voltar: () => ui.voltarTicker || 'carteira' },
 };
 const ABAS = [['inicio', 'Início'], ['carteira', 'Carteira'], ['proventos', 'Proventos'], ['alocacao', 'Alocação'], ['mais', 'Mais']];
 
@@ -62,16 +67,16 @@ function renderTopo() {
   const sy = statusSync();
   const sub = `${navigator.onLine ? '' : 'Offline · '}Cotações: ${fmtDataHora(s.ultimaAtualizacao)} · ${sy.txt}`;
   document.getElementById('topo').innerHTML = `
-    ${r.voltar ? `<button class="icone-btn" data-action="nav" data-rota="${r.voltar}" aria-label="Voltar">‹</button>` : ''}
-    <div class="titulo"><h1>${r.titulo}</h1><div class="sub">${sub}</div></div>
+    ${r.voltar ? `<button class="icone-btn" data-action="nav" data-rota="${valorDe(r.voltar)}" aria-label="Voltar">‹</button>` : ''}
+    <div class="titulo"><h1>${esc(valorDe(r.titulo))}</h1><div class="sub">${sub}</div></div>
     <button class="icone-btn ${sy.cls}" data-action="sync" aria-label="Sincronizar">${ICONES.nuvem}</button>
     <button class="icone-btn ${atualizando ? 'girando' : ''}" data-action="atualizar" aria-label="Atualizar cotações">${ICONES.atualizar}</button>`;
 }
 
 function renderAbas() {
-  const atual = ROTAS[ui.rota].voltar || ui.rota;
+  const atual = valorDe(ROTAS[ui.rota].voltar) || ui.rota;
   document.getElementById('abas').innerHTML = ABAS.map(([k, v]) => `<button class="${k === atual ? 'ativo' : ''}" data-action="nav" data-rota="${k}">${ICONES[k]}<span>${v}</span></button>`).join('');
-  document.getElementById('fab').style.display = ['config', 'historico', 'ir', 'importar'].includes(ui.rota) ? 'none' : '';
+  document.getElementById('fab').style.display = ['config', 'historico', 'ir', 'importar', 'ticker'].includes(ui.rota) ? 'none' : '';
 }
 
 export function render() {
@@ -81,12 +86,18 @@ export function render() {
   const main = document.getElementById('conteudo');
   const scroll = window.scrollY;
   destruirGraficos();
-  const { html, montar } = ROTAS[ui.rota].tela({ state, res, hoje, ui, avisos: avisos(state) });
+  const { html, montar } = ROTAS[ui.rota].tela({ state, res, hoje, ui, avisos: avisos(state), abrirTicker });
   main.innerHTML = html;
   renderTopo();
   renderAbas();
   montar?.(main);
   window.scrollTo(0, scroll);
+}
+
+function abrirTicker(t) {
+  if (ui.rota !== 'ticker') ui.voltarTicker = ui.rota;
+  ui.ticker = t;
+  navegar('ticker');
 }
 
 function navegar(rota) {
@@ -217,6 +228,20 @@ export async function buscarCotacao(t) {
   }
 }
 
+const indicesTentados = new Set();
+/** Garante CDI desde uma data (usado pelo simulador). Retorna true se baixou algo novo. */
+export async function garantirIndices(desde) {
+  const s = store.get();
+  const primeiro = Object.keys(s.indices.cdi).sort()[0];
+  if ((primeiro && primeiro <= addDias(desde, 7)) || indicesTentados.has(desde) || !navigator.onLine) return false;
+  indicesTentados.add(desde);
+  try {
+    const idx = await api.atualizarIndices(s.indices, desde);
+    store.mutate((x) => { x.indices = idx; }, null, { silencioso: true });
+    return true;
+  } catch (e) { console.error(e); return false; }
+}
+
 export async function atualizarIndices(manual = false) {
   const s = store.get();
   const precisa = s.rendaFixa.length || s.operacoes.length;
@@ -308,12 +333,26 @@ export async function conectarDrive() {
 
 // ---------------------------------------------------------------- Base de dividendos
 export async function importarBase(forcar = false) {
-  if (store.get().baseDividendos.length && !forcar) return;
+  const s = store.get();
+  const temBase = s.baseDividendos.length > 0;
+  if (temBase && !forcar && s.flags?.baseV12) return;
   try {
     const r = await fetch('data/base_dividendos.json', { cache: 'no-cache' });
     const base = (await r.json()).map((b) => ({ id: uid(), ...b }));
-    store.mutate((x) => { x.baseDividendos = base; }, { acao: 'inclusão', entidade: 'Base de dividendos', descricao: `Base de dividendos importada da planilha (${base.length} registros)` });
-    if (forcar) toast('Base reimportada');
+    if (!temBase || forcar) {
+      store.mutate((x) => { x.baseDividendos = base; x.flags = { ...(x.flags || {}), baseV12: true }; },
+        { acao: 'inclusão', entidade: 'Base de dividendos', descricao: `Base de dividendos carregada da planilha PROVENTOS (${base.length} registros)` });
+      if (forcar) toast('Base reimportada');
+      return;
+    }
+    // v1.2: acrescenta a nova planilha à base existente, sem duplicar nem perder edições
+    const m = mesclarBase(s.baseDividendos, base);
+    const tipos = new Map(m.atualizarTipo.map((u) => [u.id, u.tipo]));
+    store.mutate((x) => {
+      x.baseDividendos.push(...m.novas);
+      x.baseDividendos.forEach((b) => { if (tipos.has(b.id)) b.tipo = tipos.get(b.id); if (!b.tipo) b.tipo = x.ativos[b.ticker]?.tipo === 'fii' ? 'rendimento' : 'dividendo'; });
+      x.flags = { ...(x.flags || {}), baseV12: true };
+    }, { acao: 'inclusão', entidade: 'Base de dividendos', descricao: `Atualização v1.2: ${m.novas.length} registros da planilha PROVENTOS adicionados, ${m.atualizarTipo.length} registros receberam o tipo` });
   } catch (e) {
     console.error('Base de dividendos', e);
   }
@@ -324,7 +363,17 @@ const acoes = {
   nav: (el) => navegar(el.dataset.rota),
   filtro: (el) => { ui.filtroCarteira = el.dataset.f; render(); },
   provTab: (el) => { ui.abaProventos = el.dataset.v; render(); },
-  ativo: (el) => detalheAtivo(el.dataset.t),
+  ativo: (el) => abrirTicker(el.dataset.t),
+  tickerDet: (el) => abrirTicker(el.dataset.t),
+  anoAno: (el) => folhaAnoAno(el.dataset.f, el.dataset.tipo),
+  ranking: (el) => folhaRanking(el.dataset.f),
+  anoProv: (el) => {
+    const a = el.dataset.ano;
+    const atual = ui.anosProv && ui.anosProv.length ? ui.anosProv : [hojeISO().slice(0, 4)];
+    ui.anosProv = atual.includes(a) ? atual.filter((x) => x !== a) : [...atual, a];
+    if (!ui.anosProv.length) ui.anosProv = [a];
+    render();
+  },
   rf: (el) => detalheRF(el.dataset.id),
   provento: (el) => formProvento(el.dataset.id),
   operacao: (el) => formOperacao(el.dataset.id),
@@ -363,6 +412,14 @@ document.addEventListener('click', (e) => {
   acoes[el.dataset.action]?.(el, e);
 });
 
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'provIni' || e.target.id === 'provFim') {
+    ui[e.target.id] = e.target.value || null;
+    if (ui.provIni && ui.provFim && ui.provIni > ui.provFim) { if (e.target.id === 'provIni') ui.provFim = ui.provIni; else ui.provIni = ui.provFim; }
+    render();
+  }
+});
+
 let timerBusca = null;
 document.addEventListener('input', (e) => {
   if (e.target.id === 'buscaBase' || e.target.id === 'buscaLanc') {
@@ -382,10 +439,11 @@ function iniciar() {
   store.load();
   if (localStorage.getItem('carteira.oculto')) document.body.classList.add('oculto-valor');
   if (drive.capturarRetornoRedirect()) { drive.marcarAutorizado(); setTimeout(() => toast('Conectado ao Google Drive'), 300); }
-  const appCtx = { resumoUsoBrapi, buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
+  const appCtx = { forms: formsMod, garantirIndices, resumoUsoBrapi, buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
   initForms(appCtx);
   initConfig(appCtx);
   initImportar(appCtx);
+  initDetalhes(appCtx);
 
   store.subscribe((s, info) => {
     // não redesenha Configurações em mudanças automáticas (não perder o que está sendo digitado)

@@ -31,6 +31,8 @@ export const configPadrao = () => ({
     dividendos: 0.10,     // IRRF dividendos acima do limite mensal por empresa
     dividendosLimite: 50000,
     rendimentosFii: 0,    // rendimentos de FII (isentos)
+    rendTrib: 0.175,      // "Rend. tributável" pago por empresas (ex.: PETR4, BBAS3) — conferir informe
+    bonificacao: 0,       // bonificação em ações (isenta; vai ao custo de aquisição)
     rfTabela: [
       { ate: 180, aliq: 0.225 },
       { ate: 360, aliq: 0.20 },
@@ -58,6 +60,8 @@ export const estadoVazio = () => ({
   ultimaAtualizacao: null,
   usoBrapi: { mes: null, req: 0, dia: null, reqDia: 0 },
   baseDividendos: [],
+  cotacoesHist: {},  // TICKER -> { 'YYYY-MM-DD': preço } (importado da planilha)
+  flags: {},
   log: [],
   importacoes: [],   // { id, arquivo, ts, qtdOperacoes, operacoes:[ids], ativosCriados:[tickers] }
 });

@@ -2,7 +2,7 @@
 import * as store from './store.js';
 import { uid, hojeISO, isoOf, fmtBRL, fmtNum, fmtData, fmtDataHoraCompleta, parseNum, esc } from './util.js';
 import { toast, confirmar } from './ui.js';
-import { TIPOS_ATIVO } from './calc.js';
+import { TIPOS_ATIVO, mapTipoProvento, TIPOS_BASE } from './calc.js';
 import { validarSequencia } from './forms.js';
 
 let app = null;
@@ -10,6 +10,82 @@ export const initImportar = (a) => { app = a; };
 
 let previa = null; // resultado da leitura aguardando confirmação
 let previaBase = null; // base de dividendos aguardando confirmação
+let previaCot = null;  // cotações históricas aguardando confirmação
+
+// ---------------------------------------------------------------- Cotação histórica (data · ticker · cotação)
+const COLS_COT = {
+  data: ['data', 'date', 'dia', 'data pregao'],
+  ticker: ['ticker', 'tiker', 'ativo', 'codigo', 'papel', 'acao'],
+  preco: ['cotacao', 'preco', 'fechamento', 'close', 'valor', 'ultimo'],
+};
+export const normTickerHist = (t) => {
+  const s = String(t ?? '').toUpperCase().replace(/\s/g, '');
+  if (['^BVSP', 'BVSP', 'IBOVESPA', 'IBOV11'].includes(s)) return 'IBOV';
+  return s.replace(/^(\w{4}\d{1,2})F$/, '$1');
+};
+function acharCabecalhoGen(linhas, cols, obrig) {
+  for (let i = 0; i < Math.min(linhas.length, 30); i++) {
+    const cab = (linhas[i] || []).map(norm);
+    const idx = {};
+    for (const [k, nomes] of Object.entries(cols)) {
+      let j = -1;
+      for (const n of nomes) { j = cab.indexOf(n); if (j >= 0) break; }
+      if (j < 0) for (const n of nomes) { j = cab.findIndex((c) => c.startsWith(n)); if (j >= 0) break; }
+      idx[k] = j;
+    }
+    if (obrig.every((k) => idx[k] >= 0)) return { linha: i, idx };
+  }
+  return null;
+}
+export async function lerArquivoCotacoes(arquivo) {
+  const wb = XLSX.read(await arquivo.arrayBuffer(), { type: 'array', raw: false, cellDates: false });
+  let cab = null, linhas = null, aba = null;
+  for (const nome of wb.SheetNames) {
+    const l = XLSX.utils.sheet_to_json(wb.Sheets[nome], { header: 1, raw: true, defval: '' });
+    const c = acharCabecalhoGen(l, COLS_COT, ['data', 'ticker', 'preco']);
+    if (c) { cab = c; linhas = l; aba = nome; break; }
+  }
+  if (!cab) throw new Error('Não encontrei as colunas Data, Ticker e Cotação.');
+  const hist = store.get().cotacoesHist || {};
+  const porTicker = {};
+  let ignoradas = 0;
+  const hoje = hojeISO();
+  for (const r of linhas.slice(cab.linha + 1)) {
+    const t = normTickerHist(r[cab.idx.ticker]);
+    const d = lerData(r[cab.idx.data]);
+    const p = parseNum(r[cab.idx.preco]);
+    if (!t && !d) continue;
+    if (!/^[A-Z0-9]{3,8}$/.test(t) || !d || d > hoje || !(p > 0)) { ignoradas++; continue; }
+    const o = (porTicker[t] ||= { ticker: t, pontos: {}, novos: 0, atualizados: 0 });
+    o.pontos[d] = Math.round(p * 1e6) / 1e6;
+  }
+  for (const o of Object.values(porTicker)) {
+    const ds = Object.keys(o.pontos).sort();
+    o.n = ds.length; o.de = ds[0]; o.ate = ds[ds.length - 1];
+    for (const d of ds) { const ex = hist[o.ticker]?.[d]; if (ex == null) o.novos++; else if (ex !== o.pontos[d]) o.atualizados++; }
+  }
+  previaCot = { arquivo: arquivo.name, aba, tickers: Object.values(porTicker).sort((a, b) => (a.ticker < b.ticker ? -1 : 1)), ignoradas };
+  return previaCot;
+}
+function confirmarCot() {
+  const p = previaCot;
+  if (!p?.tickers.length) return;
+  const total = p.tickers.reduce((s, o) => s + o.n, 0);
+  store.mutate((x) => {
+    x.cotacoesHist ||= {};
+    for (const o of p.tickers) x.cotacoesHist[o.ticker] = { ...(x.cotacoesHist[o.ticker] || {}), ...o.pontos };
+  }, { acao: 'inclusão', entidade: 'Cotação histórica', descricao: `Cotação histórica importada de "${p.arquivo}": ${total} cotações de ${p.tickers.length} tickers`,
+    depois: { arquivo: p.arquivo, tickers: p.tickers.map((o) => `${o.ticker} (${o.n}: ${o.de} a ${o.ate})`).join(', ') } });
+  previaCot = null;
+  toast(`${total} cotações importadas`);
+}
+async function excluirHist(t) {
+  const h = store.get().cotacoesHist?.[t];
+  if (!h) return;
+  if (!(await confirmar('Excluir cotação histórica?', `Todas as ${Object.keys(h).length} cotações importadas de ${esc(t)} serão removidas.`, 'Excluir', true))) return;
+  store.mutate((x) => { delete x.cotacoesHist[t]; }, { acao: 'exclusão', entidade: 'Cotação histórica', descricao: `Cotação histórica de ${t} excluída (${Object.keys(h).length} registros)` });
+  toast('Histórico excluído');
+}
 
 // ETFs e units negociados com final 11 que NÃO são FIIs (palpite inicial; o usuário confere na prévia)
 const ETFS = new Set(['BOVA11', 'BOVV11', 'BOVX11', 'BOVB11', 'IVVB11', 'SPXI11', 'SPXB11', 'NASD11', 'SMAL11', 'SMAC11', 'HASH11', 'QBTC11', 'ETHE11', 'BITH11', 'DIVO11', 'GOLD11', 'XINA11', 'ACWI11', 'EURP11', 'WRLD11', 'TECK11', 'USAL11', 'NSDV11', 'DEFI11', 'BBSD11', 'ECOO11', 'FIND11', 'GOVE11', 'MATB11', 'ISUS11', 'PIBB11', 'BRAX11', 'SPYI11', 'IMAB11', 'IRFM11', 'B5P211', 'FIXA11', 'IB5M11', 'LFTS11', 'DEBB11', 'AGRI11', 'UTIL11', 'BDIV11', 'NDIV11', 'YDRO11', 'ALUG11', 'WEB311', 'CHIP11', 'JOGO11', 'NFTS11', 'SHOT11', 'META11', 'HTEK11', 'REVE11', 'BIZD11', 'GENB11', 'ESGB11', 'SVAL11', 'XFIX11', 'TRIG11', 'HYBR11']);
@@ -64,6 +140,7 @@ function normTicker(t) {
 
 const COLS_BASE = {
   dataRef: ['data ref', 'data referencia', 'referencia', 'mes'],
+  tipo: ['tipo', 'tipo de provento', 'evento'],
   ticker: ['tiker', 'ticker', 'codigo', 'ativo'],
   valor: ['dividendo', 'valor', 'rendimento', 'provento'],
   dataCom: ['data com'],
@@ -83,7 +160,7 @@ function acharCabecalhoBase(linhas) {
   }
   return null;
 }
-const chaveBase = (b) => `${b.ticker}|${b.dataCom || ''}|${b.dataPag || ''}|${Number(b.valor).toFixed(6)}`;
+const chaveBase = (b) => `${b.ticker}|${b.dataCom || ''}|${b.dataPag || ''}|${Math.round(Number(b.valor) * 1e4)}`;
 
 /** Lê a base de dividendos no formato da planilha (Data Ref. | Tiker | Dividendo | Data COM | Data PAG) */
 export async function lerArquivoBase(arquivo) {
@@ -110,19 +187,35 @@ export async function lerArquivoBase(arquivo) {
     if (!/^[A-Z]{4}\d{1,2}$/.test(ticker)) return ignoradas.push({ linha: nLinha, ticker, motivo: 'ticker inválido' });
     if (!(valor > 0)) return ignoradas.push({ linha: nLinha, ticker, motivo: 'valor inválido' });
     if (!dataCom && !dataPag) return ignoradas.push({ linha: nLinha, ticker, motivo: 'sem data COM e de pagamento' });
-    lidas.push({ ticker, valor: Math.round(valor * 1e6) / 1e6, dataCom, dataPag, dataRef: lerData(get('dataRef')) });
+    const reg = { ticker, tipo: mapTipoProvento(get('tipo'), store.get().ativos[ticker]?.tipo), valor: Math.round(valor * 1e6) / 1e6, dataCom, dataPag };
+    const ref = lerData(get('dataRef'));
+    if (ref) reg.dataRef = ref;
+    lidas.push(reg);
   });
-  const existentes = {};
-  store.get().baseDividendos.forEach((b) => { const k = chaveBase(b); existentes[k] = (existentes[k] || 0) + 1; });
   const todas = lidas.map((b) => ({ id: uid(), ...b }));
-  const novas = [];
-  let duplicadas = 0;
-  for (const b of todas) {
-    const k = chaveBase(b);
-    if (existentes[k] > 0) { existentes[k]--; duplicadas++; } else novas.push(b);
-  }
-  previaBase = { arquivo: arquivo.name, aba, total: lidas.length + ignoradas.length, todas, novas, duplicadas, ignoradas };
+  const m = mesclarBase(store.get().baseDividendos, todas);
+  const porTipo = {};
+  todas.forEach((b) => { porTipo[b.tipo] = (porTipo[b.tipo] || 0) + 1; });
+  previaBase = { arquivo: arquivo.name, aba, total: lidas.length + ignoradas.length, todas, novas: m.novas, atualizarTipo: m.atualizarTipo, duplicadas: m.duplicadas, ignoradas, porTipo };
   return previaBase;
+}
+
+/** Compara registros novos com a base: devolve os que faltam e os existentes que ganham o "tipo" */
+export function mesclarBase(base, registros) {
+  const existentes = {};
+  base.forEach((b) => { (existentes[chaveBase(b)] ||= []).push(b); });
+  const novas = [];
+  const atualizarTipo = [];
+  let duplicadas = 0;
+  for (const b of registros) {
+    const lista = existentes[chaveBase(b)];
+    if (lista?.length) {
+      const e = lista.shift();
+      duplicadas++;
+      if (b.tipo && e.tipo !== b.tipo && !e.tipoEditado) atualizarTipo.push({ id: e.id, tipo: b.tipo });
+    } else novas.push(b);
+  }
+  return { novas, atualizarTipo, duplicadas };
 }
 
 function confirmarBase(substituir) {
@@ -131,10 +224,14 @@ function confirmarBase(substituir) {
   const antes = store.get().baseDividendos.length;
   store.mutate((x) => {
     if (substituir) x.baseDividendos = p.todas;
-    else x.baseDividendos.push(...p.novas);
+    else {
+      x.baseDividendos.push(...p.novas);
+      const tipos = new Map(p.atualizarTipo.map((u) => [u.id, u.tipo]));
+      x.baseDividendos.forEach((b) => { if (tipos.has(b.id)) b.tipo = tipos.get(b.id); });
+    }
   }, { acao: substituir ? 'alteração' : 'inclusão', entidade: 'Base de dividendos', descricao: substituir
     ? `Base de dividendos substituída pelo arquivo "${p.arquivo}" (${antes} registros removidos, ${p.todas.length} carregados)`
-    : `Base de dividendos: ${p.novas.length} registros adicionados do arquivo "${p.arquivo}"`, depois: { arquivo: p.arquivo, adicionados: p.novas.length, jaExistentes: p.duplicadas } });
+    : `Base de dividendos: ${p.novas.length} registros adicionados do arquivo "${p.arquivo}"`, depois: { arquivo: p.arquivo, adicionados: p.novas.length, jaExistentes: p.duplicadas, tipoAtualizado: p.atualizarTipo.length } });
   previaBase = null;
   toast(substituir ? 'Base substituída' : `${p.novas.length} registros adicionados`);
 }
@@ -284,7 +381,7 @@ export function telaImportar() {
 
   h += `<div class="secao-titulo">Base de dividendos</div><div class="card">
     <b>Formato da sua planilha</b>
-    <div class="pequeno muted" style="margin:6px 0 12px">Colunas <b>Data Ref. · Tiker · Dividendo · Data COM · Data PAG</b> (como a aba DIVIDED_FII). Pode enviar a planilha inteira: o app procura a aba com essas colunas.</div>
+    <div class="pequeno muted" style="margin:6px 0 12px">Colunas <b>Tiker · Tipo · Data COM · Data PAG · Dividendo</b> (aba DIVIDED_FII). Tipos aceitos: Dividendos, JSCP, Rend. Trib., Rendimento e Bonificação. O mês de referência é a data de pagamento. Pode enviar a planilha inteira: o app procura a aba com essas colunas.</div>
     <input type="file" id="arqBase" accept=".xlsx,.xlsm,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" style="display:none">
     <button class="btn sec" data-imp="escolherBase">Selecionar arquivo da base</button>`;
   if (previaBase) {
@@ -293,12 +390,34 @@ export function telaImportar() {
       <div class="l"><span>Arquivo / aba</span><b>${esc(p.arquivo)} / ${esc(p.aba)}</b></div>
       <div class="l"><span>Registros válidos</span><b>${p.todas.length}</b></div>
       <div class="l"><span>Novos (não estão na base)</span><b class="pos">${p.novas.length}</b></div>
-      <div class="l"><span>Já existentes</span><span>${p.duplicadas}</span></div>
+      <div class="l"><span>Já existentes</span><span>${p.duplicadas}${p.atualizarTipo.length ? ` (${p.atualizarTipo.length} ganham o tipo)` : ''}</span></div>
+      <div class="l"><span>Por tipo</span><span class="pequeno">${Object.entries(p.porTipo).map(([k, n]) => `${TIPOS_BASE[k] || k}: ${n}`).join(' · ')}</span></div>
       <div class="l"><span>Linhas ignoradas</span><span>${p.ignoradas.length}</span></div></div>
       ${p.ignoradas.length ? `<div class="pequeno muted" style="margin-bottom:8px">${p.ignoradas.slice(0, 8).map((e) => `Linha ${e.linha} (${esc(e.ticker)}): ${esc(e.motivo)}`).join('<br>')}${p.ignoradas.length > 8 ? '<br>…' : ''}</div>` : ''}
       <button class="btn" data-imp="baseAdicionar" ${p.novas.length ? '' : 'disabled'}>Adicionar ${p.novas.length} novos registros</button>
       <div class="botoes"><button class="btn sec" data-imp="baseCancelar">Cancelar</button><button class="btn perigo" data-imp="baseSubstituir">Substituir a base</button></div>
       <div class="pequeno muted" style="margin-top:6px">"Substituir" apaga a base atual (inclusive edições manuais) e deixa só o conteúdo do arquivo.</div>`;
+  }
+  h += `</div>`;
+
+  const hist = s.cotacoesHist || {};
+  h += `<div class="secao-titulo">Cotação histórica</div><div class="card">
+    <b>Data · Ticker · Cotação</b>
+    <div class="pequeno muted" style="margin:6px 0 12px">Uma linha por dia e por ativo. Para o Ibovespa use o ticker <b>IBOV</b> (também aceita ^BVSP). As cotações alimentam a rentabilidade, o ano a ano e o simulador. Datas já existentes são atualizadas, sem duplicar.</div>
+    <input type="file" id="arqCot" accept=".xlsx,.xlsm,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" style="display:none">
+    <button class="btn sec" data-imp="escolherCot">Selecionar arquivo de cotações</button>`;
+  if (previaCot) {
+    const p = previaCot;
+    h += `<div class="rolavel" style="margin-top:12px"><table class="tabela"><thead><tr><th>Ticker</th><th class="n">Dias</th><th>Período</th><th class="n">Novos</th><th class="n">Alterados</th></tr></thead><tbody>
+      ${p.tickers.map((o) => `<tr><td><b>${esc(o.ticker)}</b></td><td class="n">${o.n}</td><td class="pequeno">${fmtData(o.de)} a ${fmtData(o.ate)}</td><td class="n">${o.novos}</td><td class="n">${o.atualizados}</td></tr>`).join('')}
+      </tbody></table></div>${p.ignoradas ? `<div class="pequeno muted">${p.ignoradas} linhas ignoradas (data, ticker ou cotação inválidos).</div>` : ''}
+      <div class="botoes"><button class="btn sec" data-imp="cotCancelar">Cancelar</button><button class="btn" data-imp="cotConfirmar" ${p.tickers.length ? '' : 'disabled'}>Importar</button></div>`;
+  }
+  const cobertura = Object.entries(hist).map(([t, pts]) => { const ds = Object.keys(pts).sort(); return { t, n: ds.length, de: ds[0], ate: ds[ds.length - 1] }; }).sort((a, b) => (a.t < b.t ? -1 : 1));
+  if (cobertura.length) {
+    h += `<div class="pequeno muted" style="margin:14px 0 6px;font-weight:600">Já importadas</div><div class="rolavel"><table class="tabela"><thead><tr><th>Ticker</th><th class="n">Dias</th><th>Período</th><th></th></tr></thead><tbody>
+      ${cobertura.map((c) => `<tr><td>${esc(c.t)}</td><td class="n">${c.n}</td><td class="pequeno">${fmtData(c.de)} a ${fmtData(c.ate)}</td><td class="n"><button class="btn perigo peq" data-imp="cotExcluir" data-t="${esc(c.t)}">✕</button></td></tr>`).join('')}
+      </tbody></table></div>`;
   }
   h += `</div>`;
 
@@ -326,6 +445,14 @@ export function telaImportar() {
       }
       input.value = '';
     });
+    const inputCot = raiz.querySelector('#arqCot');
+    inputCot.addEventListener('change', async () => {
+      const f = inputCot.files?.[0];
+      if (!f) return;
+      if (!window.XLSX) return toast('Biblioteca de Excel não carregada');
+      try { await lerArquivoCotacoes(f); app.render(); } catch (e) { console.error(e); previaCot = null; toast(e.message, 5000); }
+      inputCot.value = '';
+    });
     const inputBase = raiz.querySelector('#arqBase');
     inputBase.addEventListener('change', async () => {
       const f = inputBase.files?.[0];
@@ -352,6 +479,10 @@ export function telaImportar() {
       else if (cmd === 'confirmar') confirmarImportacao();
       else if (cmd === 'desfazer') desfazer(b.dataset.id);
       else if (cmd === 'escolherBase') inputBase.click();
+      else if (cmd === 'escolherCot') inputCot.click();
+      else if (cmd === 'cotCancelar') { previaCot = null; app.render(); }
+      else if (cmd === 'cotConfirmar') confirmarCot();
+      else if (cmd === 'cotExcluir') excluirHist(b.dataset.t);
       else if (cmd === 'baseCancelar') { previaBase = null; app.render(); }
       else if (cmd === 'baseAdicionar') confirmarBase(false);
       else if (cmd === 'baseSubstituir') {

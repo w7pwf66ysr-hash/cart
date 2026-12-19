@@ -2,7 +2,20 @@
 import { toDate, isoOf, mesOf, diasCorridos, diasUteisSemana, ultimoDiaMes, mesesEntre, addDias } from './util.js';
 
 export const TIPOS_ATIVO = { acao: 'Ação', fii: 'FII', etf: 'ETF' };
-export const TIPOS_PROVENTO = { dividendo: 'Dividendo', jcp: 'JCP', rendimento: 'Rendimento', outro: 'Outro' };
+export const TIPOS_PROVENTO = { dividendo: 'Dividendo', jcp: 'JCP', rendimento: 'Rendimento (FII)', rendTrib: 'Rend. tributável', outro: 'Outro' };
+export const TIPOS_BASE = { ...TIPOS_PROVENTO, bonificacao: 'Bonificação' };
+export const TIPOS_OPERACAO = { compra: 'Compra', venda: 'Venda', bonificacao: 'Bonificação' };
+/** Converte o texto da coluna "Tipo" da planilha no código interno */
+export function mapTipoProvento(txt, tickerTipo = null) {
+  const t = String(txt || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (!t) return tickerTipo === 'fii' ? 'rendimento' : 'dividendo';
+  if (t.includes('bonif')) return 'bonificacao';
+  if (t.includes('jscp') || t.includes('jcp') || t.includes('juros')) return 'jcp';
+  if (t.includes('trib')) return 'rendTrib';
+  if (t.includes('rend')) return 'rendimento';
+  if (t.includes('divid')) return 'dividendo';
+  return 'outro';
+}
 export const INDEXADORES = { pos: 'Pós-fixado (% do CDI)', pre: 'Prefixado', ipca: 'IPCA +' };
 
 const opOrd = (a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : (a.criadoEm || '') < (b.criadoEm || '') ? -1 : 1);
@@ -16,7 +29,8 @@ export function posicoes(state, ate = null) {
     const t = o.ticker;
     const p = (pos[t] ||= { ticker: t, tipo: state.ativos[t]?.tipo || 'acao', qtd: 0, custo: 0, pm: 0, lucroRealizado: 0, vendas: [], compras: 0 });
     const taxas = Number(o.taxas) || 0;
-    if (o.tipo === 'compra') {
+    if (o.tipo === 'compra' || o.tipo === 'bonificacao') {
+      if (o.tipo === 'compra') { p.primeiraCompra ||= o.data; p.ultimaCompra = o.data; }
       p.custo += o.qtd * o.preco + taxas;
       p.qtd += o.qtd;
       p.compras += o.qtd * o.preco + taxas;
@@ -178,6 +192,7 @@ export function calcularProventos(state) {
     if (p.aplicarIR !== false) {
       if (p.tipo === 'jcp') aliq = cfg.jcp;
       else if (p.tipo === 'rendimento') aliq = cfg.rendimentosFii || 0;
+      else if (p.tipo === 'rendTrib') aliq = cfg.rendTrib ?? 0.175;
       else if (p.tipo === 'dividendo') {
         const k = raizEmpresa(p.ticker) + '|' + mesOf(p.dataPag || p.dataCom);
         aliq = somaDiv[k] > cfg.dividendosLimite ? cfg.dividendos : 0;
@@ -207,8 +222,8 @@ export function dividendosPorCota12m(state, ticker, hoje) {
     vistos.add(k);
     soma += valor;
   };
-  for (const b of state.baseDividendos) if (b.ticker === ticker) add(b.dataCom || b.dataPag, b.valor);
-  for (const p of state.proventos) if (p.ticker === ticker && p.modo === 'porCota') add(p.dataCom || p.dataPag, Number(p.valorPorCota) || 0);
+  for (const b of state.baseDividendos) if (b.ticker === ticker && b.tipo !== 'bonificacao') add(b.dataPag || b.dataCom, b.valor);
+  for (const p of state.proventos) if (p.ticker === ticker && p.modo === 'porCota') add(p.dataPag || p.dataCom, Number(p.valorPorCota) || 0);
   return soma;
 }
 
@@ -338,7 +353,7 @@ export function seriesMensais(state, res, hoje) {
   return out;
 }
 
-function cdiMes(state, ym, hoje) {
+export function cdiMes(state, ym, hoje) {
   const ini = `${ym}-01`;
   let fim = addDias(ultimoDiaMes(ym), 1);
   if (fim > hoje) fim = hoje;
@@ -468,10 +483,13 @@ export function relatorioAnual(state, ano, hoje) {
     dividendos: agrupa(provs.filter((p) => p.tipo === 'dividendo' && p.ir === 0)),
     dividendosRetidos: agrupa(provs.filter((p) => p.tipo === 'dividendo' && p.ir > 0)),
     rendimentosFii: agrupa(provs.filter((p) => p.tipo === 'rendimento' || p.tipo === 'outro')),
+    rendTrib: agrupa(provs.filter((p) => p.tipo === 'rendTrib')),
     jcp: agrupa(provs.filter((p) => p.tipo === 'jcp')),
     vendasIsentas: apur.reduce((s, m) => s + m.lucroIsento, 0),
     apuracao: apur,
     rfRendimentos: rfRend,
+    bonificacoes: state.operacoes.filter((o) => o.tipo === 'bonificacao' && o.data.startsWith(String(ano)))
+      .map((o) => ({ ticker: o.ticker, data: o.data, qtd: o.qtd, custoUnit: o.preco, valor: o.qtd * o.preco })),
   };
 }
 
