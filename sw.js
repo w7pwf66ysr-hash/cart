@@ -1,5 +1,5 @@
 // Service worker: guarda os arquivos do app para funcionar offline
-const VERSAO = 'carteira-v1.1.1';
+const VERSAO = 'carteira-v1.1.2';
 const ARQUIVOS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/store.js', 'js/util.js', 'js/calc.js', 'js/api.js', 'js/drive.js',
@@ -9,7 +9,7 @@ const ARQUIVOS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -25,7 +25,7 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches.open(VERSAO).then(async (cache) => {
       const emCache = await cache.match(e.request, { ignoreSearch: true });
-      const daRede = fetch(e.request).then((r) => { if (r.ok) cache.put(e.request, r.clone()); return r; }).catch(() => null);
+      const daRede = fetch(e.request.mode === 'navigate' ? e.request.url : e.request, { cache: 'no-cache' }).then((r) => { if (r.ok) cache.put(e.request, r.clone()); return r; }).catch(() => null);
       return emCache || (await daRede) || (e.request.mode === 'navigate' ? cache.match('index.html') : Response.error());
     })
   );
