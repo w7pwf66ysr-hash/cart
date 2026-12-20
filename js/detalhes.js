@@ -1,6 +1,6 @@
 // Detalhe do ativo (tela), ano a ano e ranking (folhas)
 import * as store from './store.js';
-import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, esc, mesOf, addDias, hojeISO, parseNum } from './util.js';
+import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, esc, mesOf, addDias, hojeISO, parseNum, textoFator } from './util.js';
 import { abrirFolha, grafico } from './ui.js';
 import { posicoes, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, cdiMes, dividendosPorCota12m } from './calc.js';
 import { serie, acumulado, anoAno, retornosPorCota, simular } from './perf.js';
@@ -63,7 +63,7 @@ export function folhaRanking(f) {
       <div class="meio"><div class="t1">${esc(i.rotulo)}</div><div class="t2">Variação ${sinal(i.variacao)}${fmtPct(i.variacao)} · saldo ${s(fmtBRL(i.valor))}</div></div>
       <div class="dir">${pill(i.rentab)}</div></div>`).join('') || '<div class="vazio">Nenhum</div>';
   abrirFolha(`Rentabilidade — ${esc(FILTROS[f])}`, `
-    <div class="pequeno muted" style="margin-bottom:10px">Ordenado pela rentabilidade (preço + proventos), desde a primeira compra de cada ativo.</div>
+    <div class="pequeno muted" style="margin-bottom:10px">Ordenado pela rentabilidade: (valorização + proventos líquidos + lucro realizado) ÷ valor aplicado.</div>
     <div class="secao-titulo"><span class="pos">No lucro (${lucro.length})</span></div><div class="lista">${linhas(lucro)}</div>
     <div class="secao-titulo"><span class="neg">No prejuízo (${prej.length})</span></div><div class="lista">${linhas(prej.reverse())}</div>`);
 }
@@ -96,12 +96,12 @@ export function telaTicker(ctx) {
     <div class="mini"><div class="r">Quantidade</div><div class="v">${fmtNum(pos?.qtd || 0, (pos?.qtd || 0) % 1 ? 4 : 0)}</div><div class="s">PM ${fmtBRL(pos?.pm || 0)}</div></div>
     <div class="mini"><div class="r">Valor atual</div><div class="v">${s(fmtBRL(it?.valor || 0))}</div><div class="s">aplicado ${s(fmtBRL(pos?.custo || 0))}</div></div>
     <div class="mini"><div class="r">Variação</div><div class="v grande ${cls(it?.variacao)}">${it ? sinal(it.variacao) + fmtPct(it.variacao) : '—'}</div><div class="s ${cls(it?.lucro)}">${s(fmtBRL(it?.lucro || 0))}</div></div>
-    <div class="mini"><div class="r">Rentabilidade${acc.est ? '*' : ''}</div><div class="v grande ${cls(acc.twrTot)}">${sinal(acc.twrTot)}${fmtPct(acc.twrTot)}</div><div class="s ${cls(acc.ganhoTot)}">${s(fmtBRL(acc.ganhoTot))}</div></div>
+    <div class="mini"><div class="r">Rentabilidade</div><div class="v grande ${cls(it?.rentab)}">${it?.rentab != null ? sinal(it.rentab) + fmtPct(it.rentab) : '—'}</div><div class="s ${cls(it?.ganho)}">${s(fmtBRL(it?.ganho || 0))} · ponderada ${acc.est ? '*' : ''}${fmtPct(acc.twrTot)}</div></div>
     <div class="mini"><div class="r">DY 12m / YoC</div><div class="v">${fmtPct(preco > 0 ? dpc / preco : 0)}</div><div class="s">YoC ${fmtPct(pos?.pm ? dpc / pos.pm : 0)}</div></div>
     <div class="mini"><div class="r">Proventos</div><div class="v">${s(fmtBRL(prov12))}</div><div class="s">12m · total ${s(fmtBRL(provTotal))}</div></div>
   </div>
   <div class="card">
-    ${kv('% na classe', it ? fmtPct(it.pctClasse, 2) : '—')}${kv('% na subclasse', it ? fmtPct(it.pctSub, 2) : '—')}${kv('% na carteira', it ? fmtPct(it.pctCarteira, 2) : '—')}
+    ${kv('% na classe', it ? `${fmtPct(it.pctClasse, 2)} <span class="muted">· meta ${it.metaClasse != null ? fmtPct(it.metaClasse, 2) : '—'}</span>` : '—')}${kv('% na subclasse', it ? `${fmtPct(it.pctSub, 2)} <span class="muted">· meta ${it.metaSub != null ? fmtPct(it.metaSub, 2) : '—'}</span>` : '—')}${kv('% na carteira', it ? `${fmtPct(it.pctCarteira, 2)} <span class="muted">· meta ${it.metaCart != null ? fmtPct(it.metaCart, 2) : '—'}</span>` : '—')}
     ${kv('Primeira compra', fmtData(pos?.primeiraCompra))}${kv('Última compra', fmtData(pos?.ultimaCompra))}
     ${kv('Lucro realizado (vendas)', s(fmtBRL(pos?.lucroRealizado || 0)))}
   </div>
@@ -125,7 +125,7 @@ export function telaTicker(ctx) {
   </div>
 
   <div class="secao-titulo">Operações</div>
-  <div class="lista">${ops.map((o) => `<div class="item" data-action="operacao" data-id="${o.id}"><div class="meio"><div class="t1">${TIPOS_OPERACAO[o.tipo]}${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div><div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}</div></div><div class="dir"><b class="${o.tipo === 'venda' ? 'neg' : ''}">${fmtBRL(o.qtd * o.preco)}</b></div></div>`).join('') || '<div class="vazio">Sem operações</div>'}</div>
+  <div class="lista">${ops.map((o) => `<div class="item" data-action="operacao" data-id="${o.id}"><div class="meio"><div class="t1">${TIPOS_OPERACAO[o.tipo]}${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div><div class="t2">${fmtData(o.data)} · ${o.tipo === 'desdobramento' ? textoFator(o.fator) : `${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}`}</div></div><div class="dir"><b class="${o.tipo === 'venda' ? 'neg' : ''}">${o.tipo === 'desdobramento' ? '—' : fmtBRL(o.qtd * o.preco)}</b></div></div>`).join('') || '<div class="vazio">Sem operações</div>'}</div>
   <div class="secao-titulo">Proventos</div>
   <div class="lista">${provs.slice(0, 60).map((p) => `<div class="item" ${p.origem === 'base' ? `data-action="baseItem" data-id="${p.baseId}"` : `data-action="provento" data-id="${p.id}"`}><div class="meio"><div class="t1">${TIPOS_PROVENTO[p.tipo] || p.tipo} ${p.origem === 'base' ? '<span class="tag az">base</span>' : '<span class="tag am">manual</span>'}</div><div class="t2">Pag. ${fmtData(p.dataPag)} · ${fmtNum(p.qtd, 0)} × ${fmtNum(Number(p.valorPorCota), 4)}${p.ir > 0 ? ` · IR ${fmtBRL(p.ir)}` : ''}</div></div><div class="dir"><b class="pos">${s(fmtBRL(p.liquido))}</b></div></div>`).join('') || '<div class="vazio">Sem proventos</div>'}</div>`;
 

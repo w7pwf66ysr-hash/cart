@@ -216,3 +216,17 @@ main { padding: 14px 14px calc(var(--tab-h) + var(--safe-bot) + 90px); max-width
 .grafico.baixo { height: 190px; }
 .sim-linha { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid rgba(36,52,90,.6); font-size: 14px; }
 .sim-tag { color: #fff; font-weight: 700; font-size: 12px; border-radius: 6px; padding: 4px 8px; min-width: 64px; text-align: center; }
+
+/* v1.2.2 — tabela da carteira no celular */
+.tk-nome { display: flex; flex-direction: column; min-width: 0; }
+.tk-nome b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 600px) {
+  .tab-ativos { min-width: 760px; font-size: 12px; }
+  .tab-ativos th, .tab-ativos td { padding: 7px 6px; }
+  .tab-ativos th:first-child, .tab-ativos td:first-child { max-width: 118px; width: 118px; }
+  .tab-ativos td:first-child .tk-nome { max-width: 112px; }
+  .tab-ativos td:first-child .avatar { display: none; }
+  .tab-ativos .so-desktop { display: none; }
+  .tab-ativos td:first-child small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 600px) { .grafico.rosca { height: 290px; } }

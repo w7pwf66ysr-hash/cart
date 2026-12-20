@@ -1,7 +1,8 @@
 // Telas principais
-import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, fmtDataHoraCompleta, esc, mesOf, addDias, hojeISO } from './util.js';
+import { fmtBRL, fmtPct, fmtNum, fmtData, fmtMes, fmtDataHoraCompleta, esc, mesOf, addDias, hojeISO, textoFator } from './util.js';
 import { ICONES, grafico, CORES } from './ui.js';
-import { seriesMensais, proventosPorMes, alocacao, apuracaoIR, calcularProventos, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, TIPOS_BASE, INDEXADORES } from './calc.js';
+import { painel, serie } from './perf.js';
+import { proventosPorMes, cdiMes, alocacao, apuracaoIR, calcularProventos, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, TIPOS_BASE, INDEXADORES } from './calc.js';
 
 const cls = (v) => (v > 0.0000001 ? 'pos' : v < -0.0000001 ? 'neg' : '');
 const sinal = (v) => (v > 0 ? '+' : '');
@@ -9,8 +10,10 @@ const s = (html) => `<span class="sens">${html}</span>`;
 const avatar = (tipo, txt) => `<div class="avatar av-${tipo}">${esc(txt)}</div>`;
 
 // ============================================================ INÍCIO
+const posLeg = () => (window.innerWidth < 600 ? 'bottom' : 'right');
+
 export function telaInicio(ctx) {
-  const { state, res, hoje, avisos } = ctx;
+  const { state, res, hoje, avisos, ui } = ctx;
   const semDados = !state.operacoes.length && !state.rendaFixa.length;
   let h = avisos.map((a) => `<div class="aviso ${a.tipo}"><div><b>${a.titulo}</b>${a.texto}${a.acao ? ` <a href="#" data-action="${a.acao}">${a.rotuloAcao}</a>` : ''}</div></div>`).join('');
 
@@ -37,17 +40,30 @@ export function telaInicio(ctx) {
     <div class="mini"><div class="r">Proventos (total)</div><div class="v">${s(fmtBRL(res.proventosTotal))}</div><div class="s">líquidos recebidos</div></div>
   </div>`;
 
-  const series = seriesMensais(state, res, hoje).slice(-12);
-  h += `<div class="secao-titulo">Evolução do patrimônio</div><div class="card"><div class="grafico" ><canvas id="gEvolucao"></canvas></div></div>`;
-  h += `<div class="secao-titulo">Rendimento mensal (valorização + proventos)</div><div class="card"><div class="grafico"><canvas id="gRendimento"></canvas></div><div class="pequeno muted" style="margin-top:6px">A valorização mensal é medida pelos registros diários do app (a partir do primeiro uso).</div></div>`;
+  // ---- séries mensais reconstruídas (operações + cotação histórica + renda fixa)
+  const pn = painel(state, hoje);
+  const todasChaves = pn ? Object.keys(pn.itens) : [];
+  const serieTot = pn ? serie(pn, todasChaves) : [];
+  const anosDisp = [...new Set(serieTot.map((m) => m.ym.slice(0, 4)))].sort().reverse();
+  const anoAtual = hoje.slice(0, 4);
+  const selAnos = ui.anosHome === 'tudo' ? anosDisp : (ui.anosHome && ui.anosHome.length ? ui.anosHome : [anoAtual]).filter((a) => anosDisp.includes(a));
+  const serieSel = serieTot.filter((m) => selAnos.includes(m.ym.slice(0, 4)));
+  h += `<div class="secao-titulo">Período dos gráficos</div><div class="chips">
+    ${anosDisp.map((a) => `<button class="chip ${ui.anosHome !== 'tudo' && selAnos.includes(a) ? 'ativo' : ''}" data-action="anoHome" data-ano="${a}">${a}</button>`).join('')}
+    <button class="chip ${ui.anosHome === 'tudo' ? 'ativo' : ''}" data-action="anoHome" data-ano="tudo">Desde o início</button></div>`;
+  h += `<div class="secao-titulo">Evolução do patrimônio</div><div class="card"><div class="grafico" ><canvas id="gEvolucao"></canvas></div><div class="pequeno muted" style="margin-top:6px">Patrimônio no fim de cada mês × valor aplicado (aportes − retiradas).${serieSel.some((m) => m.est) ? ' Meses sem cotação histórica usam o preço da última operação.' : ''}</div></div>`;
+  h += `<div class="secao-titulo">Rendimento mensal (valorização + proventos)</div><div class="card"><div class="grafico"><canvas id="gRendimento"></canvas></div></div>`;
   h += `<div class="secao-titulo">Proventos por mês</div><div class="card"><div class="grafico"><canvas id="gProventos"></canvas></div></div>`;
   h += `<div class="secao-titulo">Valorização por mês</div><div class="card"><div class="grafico"><canvas id="gValorizacao"></canvas></div></div>`;
-  h += `<div class="secao-titulo">Rentabilidade acumulada × CDI × Ibovespa</div><div class="card"><div class="grafico"><canvas id="gComparacao"></canvas></div></div>`;
-  h += `<div class="secao-titulo">Distribuição por classe</div><div class="card"><div class="grafico"><canvas id="gClasses"></canvas></div></div>`;
+  h += `<div class="secao-titulo">Rentabilidade acumulada × CDI × Ibovespa</div><div class="card"><div class="grafico"><canvas id="gComparacao"></canvas></div><div class="pequeno muted" style="margin-top:6px">Rentabilidade ponderada no tempo (aportes e vendas não distorcem o percentual).</div></div>`;
+  const alH = alocacao(state, res, 0);
+  const metaClasse = Object.fromEntries(alH.linhasClasse.map((c) => [c.id, c.metaNorm]));
+  const metaSubNome = Object.fromEntries(alH.linhasClasse.map((c) => [c.id, Object.fromEntries(c.subs.map((sb) => [sb.nome, sb.pesoEfetivo]))]));
+  h += `<div class="secao-titulo">Distribuição por classe</div><div class="card"><div class="grafico rosca"><canvas id="gClasses"></canvas></div></div>`;
   const classesComValor = Object.values(res.porClasse).filter((c) => c.valor > 0);
   if (classesComValor.length) {
     h += `<div class="secao-titulo">Distribuição por subclasse</div><div class="grade-roscas">${classesComValor.map((c, i) => `
-      <div class="card"><div class="classe-cab"><b>${esc(c.nome)}</b><span class="pequeno muted">${fmtPct(c.pct, 1)} da carteira</span></div><div class="grafico baixo"><canvas id="gSub${i}"></canvas></div></div>`).join('')}</div>`;
+      <div class="card"><div class="classe-cab"><b>${esc(c.nome)}</b><span class="pequeno muted">${fmtPct(c.pct, 1)} da carteira · meta ${fmtPct(metaClasse[c.id] ?? 0, 1)}</span></div><div class="grafico baixo rosca"><canvas id="gSub${i}"></canvas></div></div>`).join('')}</div>`;
   }
   const top = res.ativos.slice().sort((a, b) => b.valor - a.valor).slice(0, 8);
   if (top.length) {
@@ -58,51 +74,48 @@ export function telaInicio(ctx) {
   }
 
   const montar = () => {
-    const snaps = Object.keys(state.snapshots).sort().slice(-365);
+    const labels = serieSel.map((x) => fmtMes(x.ym));
     grafico('gEvolucao', {
       type: 'line',
-      data: {
-        labels: snaps.map((d) => fmtData(d).slice(0, 5)),
-        datasets: [
-          { label: 'Patrimônio', data: snaps.map((d) => state.snapshots[d].patrimonio), borderColor: '#2f80ed', backgroundColor: 'rgba(47,128,237,.15)', fill: true, tension: .25, pointRadius: snaps.length > 40 ? 0 : 2 },
-          { label: 'Aplicado', data: snaps.map((d) => state.snapshots[d].custo), borderColor: '#9fb0d3', borderDash: [5, 4], pointRadius: 0, tension: .25 },
-        ],
-      },
-      options: { scales: { y: { ticks: { callback: (v) => 'R$ ' + fmtNum(v / 1000, 1) + 'k' } } } },
+      data: { labels, datasets: [
+        { label: 'Patrimônio', data: serieSel.map((m) => m.vFim), borderColor: '#2f80ed', backgroundColor: 'rgba(47,128,237,.15)', fill: true, tension: .25, pointRadius: serieSel.length > 36 ? 0 : 2 },
+        { label: 'Aplicado', data: serieSel.map((m) => m.aplicado), borderColor: '#9fb0d3', borderDash: [5, 4], pointRadius: 0, tension: .25 },
+      ] },
+      options: { scales: { y: { ticks: { callback: (v) => 'R$ ' + fmtNum(v / 1000, 1) + 'k' } } }, plugins: { tooltip: { callbacks: { label: (it) => `${it.dataset.label}: ${fmtBRL(it.parsed.y)}` } } } },
     });
-    const labels = series.map((x) => fmtMes(x.ym));
     grafico('gRendimento', {
       type: 'bar',
       data: { labels, datasets: [
-        { label: 'Valorização', data: series.map((x) => x.valorizacao ?? 0), backgroundColor: '#2f80ed', stack: 's' },
-        { label: 'Proventos', data: series.map((x) => x.proventos), backgroundColor: '#22c55e', stack: 's' },
+        { label: 'Valorização', data: serieSel.map((m) => m.ganhoTot - m.renda), backgroundColor: '#2f80ed', stack: 's' },
+        { label: 'Proventos', data: serieSel.map((m) => m.renda), backgroundColor: '#22c55e', stack: 's' },
       ] },
       options: { scales: { x: { stacked: true }, y: { stacked: true } }, plugins: { tooltip: { callbacks: { footer: (it) => 'Total: ' + fmtBRL(it.reduce((a, b) => a + b.parsed.y, 0)) } } } },
     });
     const pm = proventosPorMes(res.proventos.filter((p) => (p.dataPag || p.dataCom) <= hoje));
-    const meses = [];
-    for (let i = 11; i >= 0; i--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); meses.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }
+    const mesesP = serieSel.map((m) => m.ym);
     grafico('gProventos', {
       type: 'bar',
-      data: { labels: meses.map(fmtMes), datasets: Object.entries(TIPOS_PROVENTO).map(([k, nome], i) => ({ label: nome, data: meses.map((m) => pm[m]?.[k] || 0), backgroundColor: ['#22c55e', '#f5b942', '#14b8a6', '#fb923c', '#a78bfa'][i], stack: 'p' })) },
+      data: { labels: mesesP.map(fmtMes), datasets: Object.entries(TIPOS_PROVENTO).map(([k, nome], i) => ({ label: nome, data: mesesP.map((m) => pm[m]?.[k] || 0), backgroundColor: ['#22c55e', '#f5b942', '#14b8a6', '#fb923c', '#a78bfa'][i], stack: 'p' })) },
       options: { scales: { x: { stacked: true }, y: { stacked: true } } },
     });
     grafico('gValorizacao', {
       type: 'bar',
-      data: { labels, datasets: [{ label: 'Valorização (R$)', data: series.map((x) => x.valorizacao ?? 0), backgroundColor: series.map((x) => ((x.valorizacao ?? 0) >= 0 ? '#2f80ed' : '#f05252')) }] },
-      options: { plugins: { legend: { display: false } } },
+      data: { labels, datasets: [{ label: 'Valorização (R$)', data: serieSel.map((m) => m.ganhoVar), backgroundColor: serieSel.map((m) => (m.ganhoVar >= 0 ? '#2f80ed' : '#f05252')) }] },
+      options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: (it) => `${fmtBRL(it.parsed.y)} (${fmtPct(serieSel[it.dataIndex].retVar)})` } } } },
     });
-    let acC = 1, acI = 1, acB = 1;
-    const comp = series.map((x) => {
-      acC *= 1 + (x.rendimentoPct || 0); acI *= 1 + (x.cdi || 0); acB *= 1 + (x.ibov || 0);
-      return { c: (acC - 1) * 100, i: (acI - 1) * 100, b: (acB - 1) * 100 };
+    let acC = 1, acI = 1;
+    const ib0 = serieSel.length && pn ? pn.ibov(addDias(`${serieSel[0].ym}-01`, -1)) : null;
+    const comp = serieSel.map((m) => {
+      acC *= 1 + m.retTot; acI *= 1 + (cdiMes(state, m.ym, hoje) || 0);
+      const ib = pn.ibov(pn.fimMes(m.ym));
+      return { c: (acC - 1) * 100, i: (acI - 1) * 100, b: ib0 && ib ? (ib / ib0 - 1) * 100 : null };
     });
     grafico('gComparacao', {
       type: 'line',
       data: { labels, datasets: [
-        { label: 'Carteira', data: comp.map((x) => x.c), borderColor: '#2f80ed', tension: .25 },
-        { label: 'CDI', data: comp.map((x) => x.i), borderColor: '#22c55e', tension: .25 },
-        { label: 'Ibovespa', data: comp.map((x) => x.b), borderColor: '#f5b942', tension: .25 },
+        { label: 'Carteira', data: comp.map((x) => x.c), borderColor: '#2f80ed', tension: .25, pointRadius: 0 },
+        { label: 'CDI', data: comp.map((x) => x.i), borderColor: '#22c55e', tension: .25, pointRadius: 0 },
+        { label: 'Ibovespa', data: comp.map((x) => x.b), borderColor: '#f5b942', tension: .25, pointRadius: 0, spanGaps: true },
       ] },
       options: { scales: { y: { ticks: { callback: (v) => fmtNum(v, 1) + '%' } } }, plugins: { tooltip: { callbacks: { label: (it) => `${it.dataset.label}: ${fmtNum(it.parsed.y, 2)}%` } } } },
     });
@@ -110,15 +123,16 @@ export function telaInicio(ctx) {
     grafico('gClasses', {
       type: 'doughnut',
       data: { labels: pc.map((c) => c.nome), datasets: [{ data: pc.map((c) => c.valor), backgroundColor: CORES, borderColor: '#152038', borderWidth: 2 }] },
-      options: { cutout: '62%', plugins: { legend: { position: 'right' }, tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(it.parsed / res.patrimonio)})` } } } },
+      options: { cutout: '62%', plugins: { legend: { position: posLeg(), labels: { generateLabels: (ch) => pc.map((c, k) => ({ text: `${c.nome} ${fmtPct(c.pct, 0)} · meta ${fmtPct(metaClasse[c.id] ?? 0, 0)}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
+        tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(it.parsed / res.patrimonio)} · meta ${fmtPct(metaClasse[pc[it.dataIndex].id] ?? 0)})` } } } },
     });
     classesComValor.forEach((c, i) => {
       const subs = Object.entries(c.subs).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
       grafico(`gSub${i}`, {
         type: 'doughnut',
         data: { labels: subs.map(([n]) => n), datasets: [{ data: subs.map(([, v]) => v), backgroundColor: CORES, borderColor: '#152038', borderWidth: 2 }] },
-        options: { cutout: '58%', plugins: { legend: { position: 'right', labels: { generateLabels: (ch) => ch.data.labels.map((l, k) => ({ text: `${l} ${fmtPct(ch.data.datasets[0].data[k] / c.valor, 0)}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
-          tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(it.parsed / c.valor, 1)} da classe · ${fmtPct(it.parsed / res.patrimonio, 1)} da carteira)` } } } },
+        options: { cutout: '58%', plugins: { legend: { position: posLeg(), labels: { generateLabels: (ch) => ch.data.labels.map((l, k) => ({ text: `${l} ${fmtPct(ch.data.datasets[0].data[k] / c.valor, 0)} · meta ${metaSubNome[c.id]?.[l] != null ? fmtPct(metaSubNome[c.id][l], 0) : '—'}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
+          tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(it.parsed / c.valor, 1)} da classe, meta ${metaSubNome[c.id]?.[it.label] != null ? fmtPct(metaSubNome[c.id][it.label], 1) : '—'} · ${fmtPct(it.parsed / res.patrimonio, 1)} da carteira)` } } } },
       });
     });
   };
@@ -233,7 +247,7 @@ function graficosProventos(ctx) {
       type: 'doughnut',
       data: { labels: pares.map(([k]) => k), datasets: [{ data: pares.map(([, v]) => v), backgroundColor: pares.map((_, i) => CORES[i % CORES.length]), borderColor: '#152038', borderWidth: 2 }] },
       options: { cutout: '58%', onClick: onClick ? (e, els) => { if (els[0]) onClick(pares[els[0].index][0]); } : undefined,
-        plugins: { legend: { position: 'right', labels: { generateLabels: (ch) => ch.data.labels.map((l, k) => ({ text: `${l} ${fmtPct(totPer ? ch.data.datasets[0].data[k] / totPer : 0, 1)}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
+        plugins: { legend: { position: posLeg(), labels: { generateLabels: (ch) => ch.data.labels.map((l, k) => ({ text: `${l} ${fmtPct(totPer ? ch.data.datasets[0].data[k] / totPer : 0, 1)}`, fillStyle: CORES[k % CORES.length], strokeStyle: CORES[k % CORES.length], index: k, pointStyle: 'circle', fontColor: '#c9d5ef' })) } },
           tooltip: { callbacks: { label: (it) => `${it.label}: ${fmtBRL(it.parsed)} (${fmtPct(totPer ? it.parsed / totPer : 0, 1)})` } } } },
     });
     rosca('gProvClasse', soma((p) => classeDe(p.ticker).c?.nome || 'Sem classe'));
@@ -290,7 +304,7 @@ export function telaMais() {
       <div class="menu-item" data-action="exportar"><div class="ic">${ICONES.exportar}</div><div class="tx">Exportar para Excel<small>Posição atual, lançamentos, IR e histórico (.xlsx)</small></div><span class="seta">›</span></div>
       ${item('config', 'config', 'Configurações', 'Google Drive, cotações, alíquotas, classes')}
     </div>
-    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.2.1</div>`,
+    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.2.2</div>`,
   };
 }
 
@@ -341,7 +355,7 @@ export function telaLancamentos(ctx) {
   const totC = ops.filter((o) => o.tipo === 'compra').reduce((x, o) => x + o.qtd * o.preco + (Number(o.taxas) || 0), 0);
   const totV = ops.filter((o) => o.tipo === 'venda').reduce((x, o) => x + o.qtd * o.preco - (Number(o.taxas) || 0), 0);
   let h = `<div class="campo"><input id="buscaLanc" placeholder="Filtrar por ticker (ex.: PETR4)" value="${esc(ui.buscaLanc || '')}" autocapitalize="characters"></div>
-    <div class="seg">${[['todos', 'Todos'], ['compra', 'Compras'], ['venda', 'Vendas'], ['bonificacao', 'Bonificações']].map(([k, v]) => `<button class="${f === k ? 'ativo' : ''}" data-action="filtroLanc" data-f="${k}">${v}</button>`).join('')}</div>
+    <div class="seg">${[['todos', 'Todos'], ['compra', 'Compras'], ['venda', 'Vendas'], ['bonificacao', 'Bonificações'], ['desdobramento', 'Desdobr.']].map(([k, v]) => `<button class="${f === k ? 'ativo' : ''}" data-action="filtroLanc" data-f="${k}">${v}</button>`).join('')}</div>
     <div class="grade" style="margin-bottom:10px">
       <div class="mini"><div class="r">Compras</div><div class="v">${s(fmtBRL(totC))}</div><div class="s">${ops.filter((o) => o.tipo === 'compra').length} lançamentos</div></div>
       <div class="mini"><div class="r">Vendas</div><div class="v">${s(fmtBRL(totV))}</div><div class="s">${ops.filter((o) => o.tipo === 'venda').length} lançamentos</div></div></div>`;
@@ -353,8 +367,8 @@ export function telaLancamentos(ctx) {
       <div class="item" data-action="operacao" data-id="${o.id}">
         ${avatar(state.ativos[o.ticker]?.tipo || 'acao', o.ticker.slice(0, 4))}
         <div class="meio"><div class="t1">${esc(o.ticker)} <span class="tag ${o.tipo === 'venda' ? 'am' : 'az'}">${TIPOS_OPERACAO[o.tipo] || o.tipo}</span>${o.importacaoId ? ' <span class="tag">B3</span>' : ''}</div>
-          <div class="t2">${fmtData(o.data)} · ${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}${o.taxas ? ` · taxas ${fmtBRL(o.taxas)}` : ''}</div></div>
-        <div class="dir"><div class="t1 ${o.tipo === 'venda' ? 'neg' : ''}">${s(fmtBRL(o.qtd * o.preco))}</div><div class="pequeno muted">›</div></div>
+          <div class="t2">${fmtData(o.data)} · ${o.tipo === 'desdobramento' ? textoFator(o.fator) : `${fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)} × ${fmtBRL(o.preco)}`}${o.taxas ? ` · taxas ${fmtBRL(o.taxas)}` : ''}</div></div>
+        <div class="dir"><div class="t1 ${o.tipo === 'venda' ? 'neg' : ''}">${o.tipo === 'desdobramento' ? '—' : s(fmtBRL(o.qtd * o.preco))}</div><div class="pequeno muted">›</div></div>
       </div>`).join('')}</div>`;
   }
   if (ops.length > 600) h += `<div class="pequeno muted" style="text-align:center">Mostrando 600 de ${ops.length}. Use o filtro por ticker.</div>`;

@@ -11,6 +11,7 @@ export const initImportar = (a) => { app = a; };
 let previa = null; // resultado da leitura aguardando confirmação
 let previaBase = null; // base de dividendos aguardando confirmação
 let previaCot = null;  // cotações históricas aguardando confirmação
+let ui_cotAjustada = true;
 
 // ---------------------------------------------------------------- Cotação histórica (data · ticker · cotação)
 const COLS_COT = {
@@ -67,14 +68,18 @@ export async function lerArquivoCotacoes(arquivo) {
   previaCot = { arquivo: arquivo.name, aba, tickers: Object.values(porTicker).sort((a, b) => (a.ticker < b.ticker ? -1 : 1)), ignoradas };
   return previaCot;
 }
-function confirmarCot() {
+function confirmarCot(ajustada) {
   const p = previaCot;
   if (!p?.tickers.length) return;
   const total = p.tickers.reduce((s, o) => s + o.n, 0);
   store.mutate((x) => {
     x.cotacoesHist ||= {};
-    for (const o of p.tickers) x.cotacoesHist[o.ticker] = { ...(x.cotacoesHist[o.ticker] || {}), ...o.pontos };
-  }, { acao: 'inclusão', entidade: 'Cotação histórica', descricao: `Cotação histórica importada de "${p.arquivo}": ${total} cotações de ${p.tickers.length} tickers`,
+    x.histAjustado ||= {};
+    for (const o of p.tickers) {
+      x.cotacoesHist[o.ticker] = { ...(x.cotacoesHist[o.ticker] || {}), ...o.pontos };
+      if (o.ticker !== 'IBOV') { if (ajustada) x.histAjustado[o.ticker] = true; else delete x.histAjustado[o.ticker]; }
+    }
+  }, { acao: 'inclusão', entidade: 'Cotação histórica', descricao: `Cotação histórica importada de "${p.arquivo}": ${total} cotações de ${p.tickers.length} tickers (${ajustada ? 'ajustadas por proventos' : 'preço real'})`,
     depois: { arquivo: p.arquivo, tickers: p.tickers.map((o) => `${o.ticker} (${o.n}: ${o.de} a ${o.ate})`).join(', ') } });
   previaCot = null;
   toast(`${total} cotações importadas`);
@@ -405,6 +410,8 @@ export function telaImportar() {
     <b>Data · Ticker · Cotação</b>
     <div class="pequeno muted" style="margin:6px 0 12px">Uma linha por dia e por ativo. Para o Ibovespa use o ticker <b>IBOV</b> (também aceita ^BVSP). As cotações alimentam a rentabilidade, o ano a ano e o simulador. Datas já existentes são atualizadas, sem duplicar.</div>
     <input type="file" id="arqCot" accept=".xlsx,.xlsm,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" style="display:none">
+    <label class="check"><input type="checkbox" id="cotAjustada" ${ui_cotAjustada ? 'checked' : ''}> As cotações deste arquivo são <b>ajustadas por proventos</b> (ex.: fórmula HISTÓRICODEAÇÕES do Excel, "Adj Close" do Yahoo)</label>
+    <div class="ajuda" style="margin:-6px 0 10px">Desmarque para preços reais do dia (ex.: coluna "Último" do Investing, B3). Dá para mudar depois por ticker na lista abaixo.</div>
     <button class="btn sec" data-imp="escolherCot">Selecionar arquivo de cotações</button>`;
   if (previaCot) {
     const p = previaCot;
@@ -415,8 +422,8 @@ export function telaImportar() {
   }
   const cobertura = Object.entries(hist).map(([t, pts]) => { const ds = Object.keys(pts).sort(); return { t, n: ds.length, de: ds[0], ate: ds[ds.length - 1] }; }).sort((a, b) => (a.t < b.t ? -1 : 1));
   if (cobertura.length) {
-    h += `<div class="pequeno muted" style="margin:14px 0 6px;font-weight:600">Já importadas</div><div class="rolavel"><table class="tabela"><thead><tr><th>Ticker</th><th class="n">Dias</th><th>Período</th><th></th></tr></thead><tbody>
-      ${cobertura.map((c) => `<tr><td>${esc(c.t)}</td><td class="n">${c.n}</td><td class="pequeno">${fmtData(c.de)} a ${fmtData(c.ate)}</td><td class="n"><button class="btn perigo peq" data-imp="cotExcluir" data-t="${esc(c.t)}">✕</button></td></tr>`).join('')}
+    h += `<div class="pequeno muted" style="margin:14px 0 6px;font-weight:600">Já importadas</div><div class="rolavel"><table class="tabela"><thead><tr><th>Ticker</th><th class="n">Dias</th><th>Período</th><th>Ajustada?</th><th></th></tr></thead><tbody>
+      ${cobertura.map((c) => `<tr><td>${esc(c.t)}</td><td class="n">${c.n}</td><td class="pequeno">${fmtData(c.de)} a ${fmtData(c.ate)}</td><td>${c.t === 'IBOV' ? '—' : `<input type="checkbox" class="chkAjust" data-t="${esc(c.t)}" ${s.histAjustado?.[c.t] ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--azul)">`}</td><td class="n"><button class="btn perigo peq" data-imp="cotExcluir" data-t="${esc(c.t)}">✕</button></td></tr>`).join('')}
       </tbody></table></div>`;
   }
   h += `</div>`;
@@ -445,6 +452,12 @@ export function telaImportar() {
       }
       input.value = '';
     });
+    raiz.querySelector('#cotAjustada')?.addEventListener('change', (e) => { ui_cotAjustada = e.target.checked; });
+    raiz.querySelectorAll('.chkAjust').forEach((ch) => ch.addEventListener('change', () => {
+      const t = ch.dataset.t, v = ch.checked;
+      store.mutate((x) => { x.histAjustado ||= {}; if (v) x.histAjustado[t] = true; else delete x.histAjustado[t]; },
+        { acao: 'alteração', entidade: 'Cotação histórica', descricao: `Cotação histórica de ${t} marcada como ${v ? 'ajustada por proventos' : 'preço real'}` });
+    }));
     const inputCot = raiz.querySelector('#arqCot');
     inputCot.addEventListener('change', async () => {
       const f = inputCot.files?.[0];
@@ -481,7 +494,7 @@ export function telaImportar() {
       else if (cmd === 'escolherBase') inputBase.click();
       else if (cmd === 'escolherCot') inputCot.click();
       else if (cmd === 'cotCancelar') { previaCot = null; app.render(); }
-      else if (cmd === 'cotConfirmar') confirmarCot();
+      else if (cmd === 'cotConfirmar') confirmarCot(raiz.querySelector('#cotAjustada').checked);
       else if (cmd === 'cotExcluir') excluirHist(b.dataset.t);
       else if (cmd === 'baseCancelar') { previaBase = null; app.render(); }
       else if (cmd === 'baseAdicionar') confirmarBase(false);

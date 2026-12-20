@@ -61,6 +61,7 @@ export const estadoVazio = () => ({
   usoBrapi: { mes: null, req: 0, dia: null, reqDia: 0 },
   baseDividendos: [],
   cotacoesHist: {},  // TICKER -> { 'YYYY-MM-DD': preço } (importado da planilha)
+  histAjustado: {},  // TICKER -> true quando a série importada é ajustada por proventos
   flags: {},
   log: [],
   importacoes: [],   // { id, arquivo, ts, qtdOperacoes, operacoes:[ids], ativosCriados:[tickers] }

@@ -331,6 +331,19 @@ export async function conectarDrive() {
   }
 }
 
+// ---------------------------------------------------------------- Migração v1.2.2
+/** Marca a cotação histórica já importada como ajustada por proventos (veio do HISTÓRICODEAÇÕES do Excel), exceto SNEL11 (Investing) e IBOV */
+function migrarV122() {
+  const s = store.get();
+  if (s.flags?.v122) return;
+  const tickers = Object.keys(s.cotacoesHist || {}).filter((t) => t !== 'IBOV' && t !== 'SNEL11' && !(t in (s.histAjustado || {})));
+  store.mutate((x) => {
+    x.histAjustado ||= {};
+    for (const t of tickers) x.histAjustado[t] = true;
+    x.flags = { ...(x.flags || {}), v122: true };
+  }, tickers.length ? { acao: 'alteração', entidade: 'Cotação histórica', descricao: `v1.2.2: ${tickers.length} tickers marcados como "ajustados por proventos" (SNEL11 e IBOV mantidos como preço real)` } : null, { silencioso: !tickers.length });
+}
+
 // ---------------------------------------------------------------- Base de dividendos
 export async function importarBase(forcar = false) {
   const s = store.get();
@@ -372,6 +385,14 @@ const acoes = {
     const atual = ui.anosProv && ui.anosProv.length ? ui.anosProv : [hojeISO().slice(0, 4)];
     ui.anosProv = atual.includes(a) ? atual.filter((x) => x !== a) : [...atual, a];
     if (!ui.anosProv.length) ui.anosProv = [a];
+    render();
+  },
+  anoHome: (el) => {
+    const a = el.dataset.ano;
+    if (a === 'tudo') { ui.anosHome = ui.anosHome === 'tudo' ? null : 'tudo'; render(); return; }
+    const atual = Array.isArray(ui.anosHome) && ui.anosHome.length ? ui.anosHome : [hojeISO().slice(0, 4)];
+    ui.anosHome = atual.includes(a) ? atual.filter((x) => x !== a) : [...atual, a];
+    if (!ui.anosHome.length) ui.anosHome = [a];
     render();
   },
   rf: (el) => detalheRF(el.dataset.id),
@@ -459,6 +480,7 @@ function iniciar() {
 
   (async () => {
     await importarBase(false);
+    migrarV122();
     await sincronizar(false);
     if (!store.get().snapshots[hojeISO()]) gravarSnapshot();
     verificarAtualizacao();

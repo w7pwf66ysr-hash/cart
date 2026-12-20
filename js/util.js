@@ -95,3 +95,11 @@ export const fmtDataHoraCompleta = (ts) => {
   const d = new Date(ts);
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
+
+/** Texto do fator de desdobramento/grupamento: 15 → "Desdobramento 1:15"; 0,1 → "Grupamento 10:1" */
+export function textoFator(f) {
+  f = Number(f) || 1;
+  if (f >= 1) return `Desdobramento 1:${fmtNum(f, f % 1 ? 4 : 0)}`;
+  const g = 1 / f;
+  return `Grupamento ${fmtNum(g, Math.abs(g - Math.round(g)) < 1e-6 ? 0 : 4)}:1`;
+}

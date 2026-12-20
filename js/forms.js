@@ -45,6 +45,7 @@ export function menuNovo() {
     <div class="menu-item" data-n="compra"><div class="ic">＋</div><div class="tx">Compra<small>Ação, FII ou ETF</small></div></div>
     <div class="menu-item" data-n="venda"><div class="ic">－</div><div class="tx">Venda<small>Ação, FII ou ETF</small></div></div>
     <div class="menu-item" data-n="bonificacao"><div class="ic">★</div><div class="tx">Bonificação em ações<small>Ações recebidas da empresa</small></div></div>
+    <div class="menu-item" data-n="desdobramento"><div class="ic">÷</div><div class="tx">Desdobramento ou grupamento<small>Ex.: SNEL11 15:1</small></div></div>
     <div class="menu-item" data-n="provento"><div class="ic">$</div><div class="tx">Provento<small>Dividendo, JCP ou rendimento</small></div></div>
     <div class="menu-item" data-n="rf"><div class="ic">%</div><div class="tx">Aplicação em renda fixa<small>CDB pós, pré ou IPCA+</small></div></div>
     <div class="menu-item" data-n="resgate"><div class="ic">↩</div><div class="tx">Resgate de renda fixa<small>Total ou parcial</small></div></div>
@@ -52,7 +53,7 @@ export function menuNovo() {
     corpo.addEventListener('click', (e) => {
       const n = e.target.closest('[data-n]')?.dataset.n;
       if (!n) return;
-      if (n === 'compra' || n === 'venda' || n === 'bonificacao') formOperacao(null, { tipo: n });
+      if (n === 'compra' || n === 'venda' || n === 'bonificacao' || n === 'desdobramento') formOperacao(null, { tipo: n });
       else if (n === 'provento') formProvento();
       else if (n === 'rf') formRF();
       else if (n === 'resgate') escolherRFParaResgate();
@@ -66,7 +67,8 @@ export function validarSequencia(ops) {
   const q = {};
   for (const o of ord) {
     q[o.ticker] = q[o.ticker] || 0;
-    if (o.tipo !== 'venda') q[o.ticker] += o.qtd;
+    if (o.tipo === 'desdobramento') q[o.ticker] *= Number(o.fator) || 1;
+    else if (o.tipo !== 'venda') q[o.ticker] += o.qtd;
     else {
       if (o.qtd > q[o.ticker] + 1e-9) return `Venda de ${fmtNum(o.qtd, 0)} ${o.ticker} em ${fmtData(o.data)} maior que a quantidade disponível (${fmtNum(q[o.ticker], 0)}).`;
       q[o.ticker] -= o.qtd;
@@ -81,7 +83,7 @@ export function formOperacao(id = null, pre = {}) {
   const o = orig ? deepClone(orig) : { tipo: pre.tipo || 'compra', ticker: pre.ticker || '', data: pre.data || hojeISO(), qtd: pre.qtd ?? '', preco: pre.preco ?? '', taxas: '' };
   const novoTicker = (t) => t && !s.ativos[t];
   const html = `
-    ${seg('tipo', TIPOS_OPERACAO, o.tipo)}
+    ${seg('tipo', { compra: 'Compra', venda: 'Venda', bonificacao: 'Bonificação', desdobramento: 'Desdobr.' }, o.tipo)}
     <div class="campo"><label>Ticker</label><input name="ticker" list="dlTickers" value="${esc(o.ticker)}" placeholder="Ex.: PETR4, MXRF11, IVVB11" autocapitalize="characters" autocomplete="off"></div>
     ${datalist('dlTickers', tickersConhecidos())}
     <div id="novoAtivo" style="display:none">
@@ -95,7 +97,8 @@ export function formOperacao(id = null, pre = {}) {
         <div class="campo"><label>Proporção (ações por ação)</label><input name="proporcao" inputmode="decimal" value="${pre.proporcao != null ? fmtNum(pre.proporcao, 4).replace(/0+$/, '') : ''}" placeholder="Ex.: 0,05 = 5%"></div></div>
       <div class="ajuda" id="ajBonif" style="margin:-6px 0 10px"></div>
     </div>
-    <div class="duas">
+    <div id="boxFator" style="display:none"><div class="campo"><label>Fator (novas ações para cada 1 antiga)</label><input name="fator" inputmode="decimal" value="${o.fator ? fmtNum(o.fator, 4).replace(/,?0+$/, '') : ''}" placeholder="Ex.: 15 para 15:1 · 0,1 para grupamento 10:1"><div class="ajuda" id="ajFator"></div></div></div>
+    <div class="duas" id="boxQtdPreco">
       <div class="campo"><label>Quantidade</label><input name="qtd" inputmode="decimal" value="${o.qtd === '' ? '' : fmtNum(o.qtd, o.qtd % 1 ? 4 : 0)}"></div>
       <div class="campo"><label id="rotPreco">Preço unitário (R$)</label><input name="preco" inputmode="decimal" value="${o.preco === '' ? '' : fmtNum(o.preco, o.tipo === 'bonificacao' ? 4 : 2)}"></div>
     </div>
@@ -126,8 +129,16 @@ export function formOperacao(id = null, pre = {}) {
       if (mostrar && box.style.display === 'none') { selTipo.value = adivinharTipo(t); preencherClasse(); }
       box.style.display = mostrar ? '' : 'none';
       const bonif = val(corpo, 'tipo') === 'bonificacao';
+      const desd = val(corpo, 'tipo') === 'desdobramento';
+      corpo.querySelector('#boxFator').style.display = desd ? '' : 'none';
+      corpo.querySelector('#boxQtdPreco').style.display = desd ? 'none' : '';
+      if (desd) {
+        const f = parseNum(val(corpo, 'fator'));
+        const q0 = t ? qtdNaData(s, t, addDias(val(corpo, 'data') || hojeISO(), -1)) : 0;
+        corpo.querySelector('#ajFator').textContent = f > 0 && q0 ? `Antes: ${fmtNum(q0, 0)} ações → depois: ${fmtNum(q0 * f, f < 1 ? 2 : 0)}. O custo total não muda; o preço médio é recalculado.` : 'Desdobramento 15:1 → 15. Grupamento 10:1 → 0,1.';
+      }
       corpo.querySelector('#boxBonif').style.display = bonif ? '' : 'none';
-      corpo.querySelector('#boxTaxas').style.display = bonif ? 'none' : '';
+      corpo.querySelector('#boxTaxas').style.display = bonif || desd ? 'none' : '';
       corpo.querySelector('#rotPreco').textContent = bonif ? 'Custo atribuído por ação (R$)' : 'Preço unitário (R$)';
       corpo.querySelector('#rotData').textContent = bonif ? 'Data do crédito' : 'Data';
       if (bonif) {
@@ -167,11 +178,16 @@ export function formOperacao(id = null, pre = {}) {
         qtd: parseNum(val(corpo, 'qtd')), preco: parseNum(val(corpo, 'preco')), taxas: parseNum(val(corpo, 'taxas')) || 0,
       };
       if (novo.tipo === 'bonificacao') { novo.taxas = 0; if (isNaN(novo.preco)) novo.preco = 0; }
+      if (novo.tipo === 'desdobramento') {
+        novo.fator = parseNum(val(corpo, 'fator'));
+        novo.qtd = 0; novo.preco = 0; novo.taxas = 0;
+        if (!(novo.fator > 0) || novo.fator === 1) return setErro(corpo, 'Informe o fator (ex.: 15 para desdobramento 15:1, 0,1 para grupamento 10:1).');
+      }
       if (!/^[A-Z0-9]{4,7}$/.test(t)) return setErro(corpo, 'Ticker inválido.');
       if (!novo.data) return setErro(corpo, 'Informe a data.');
       if (novo.data > hojeISO()) return setErro(corpo, 'A data não pode ser futura.');
-      if (!(novo.qtd > 0)) return setErro(corpo, 'Quantidade inválida.');
-      if (!(novo.preco > 0) && !(novo.tipo === 'bonificacao' && novo.preco >= 0)) return setErro(corpo, 'Preço inválido.');
+      if (!(novo.qtd > 0) && novo.tipo !== 'desdobramento') return setErro(corpo, 'Quantidade inválida.');
+      if (!(novo.preco > 0) && !((novo.tipo === 'bonificacao' || novo.tipo === 'desdobramento') && novo.preco >= 0)) return setErro(corpo, 'Preço inválido.');
       if (novo.taxas < 0) return setErro(corpo, 'Taxas inválidas.');
       if (novo.tipo !== 'compra' && !s.ativos[t]) return setErro(corpo, `Não há compras de ${t} registradas.`);
       const lista = s.operacoes.filter((x) => x.id !== novo.id).concat(novo);
@@ -181,7 +197,7 @@ export function formOperacao(id = null, pre = {}) {
         const ativo = { ticker: t, tipo: selTipo.value, nome: '', classeId: selC.value, subclasseId: selS.value || null, meta: null };
         store.mutate((x) => { x.ativos[t] = ativo; }, { acao: 'inclusão', entidade: 'Ativo', ref: t, descricao: `Ativo ${t} cadastrado (${TIPOS_ATIVO[ativo.tipo]})`, depois: ativo });
       }
-      const desc = `${TIPOS_OPERACAO[novo.tipo]} de ${fmtNum(novo.qtd, novo.qtd % 1 ? 4 : 0)} ${t} a ${fmtBRL(novo.preco)} em ${fmtData(novo.data)}`;
+      const desc = novo.tipo === 'desdobramento' ? `${novo.fator >= 1 ? 'Desdobramento' : 'Grupamento'} de ${t} (fator ${fmtNum(novo.fator, 4).replace(/,?0+$/, '')}) em ${fmtData(novo.data)}` : `${TIPOS_OPERACAO[novo.tipo]} de ${fmtNum(novo.qtd, novo.qtd % 1 ? 4 : 0)} ${t} a ${fmtBRL(novo.preco)} em ${fmtData(novo.data)}`;
       store.mutate((x) => {
         if (orig) x.operacoes[x.operacoes.findIndex((y) => y.id === orig.id)] = novo;
         else x.operacoes.push(novo);

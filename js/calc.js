@@ -4,7 +4,7 @@ import { toDate, isoOf, mesOf, diasCorridos, diasUteisSemana, ultimoDiaMes, mese
 export const TIPOS_ATIVO = { acao: 'Ação', fii: 'FII', etf: 'ETF' };
 export const TIPOS_PROVENTO = { dividendo: 'Dividendo', jcp: 'JCP', rendimento: 'Rendimento (FII)', rendTrib: 'Rend. tributável', outro: 'Outro' };
 export const TIPOS_BASE = { ...TIPOS_PROVENTO, bonificacao: 'Bonificação' };
-export const TIPOS_OPERACAO = { compra: 'Compra', venda: 'Venda', bonificacao: 'Bonificação' };
+export const TIPOS_OPERACAO = { compra: 'Compra', venda: 'Venda', bonificacao: 'Bonificação', desdobramento: 'Desdobramento/grupamento' };
 /** Converte o texto da coluna "Tipo" da planilha no código interno */
 export function mapTipoProvento(txt, tickerTipo = null) {
   const t = String(txt || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -29,8 +29,15 @@ export function posicoes(state, ate = null) {
     const t = o.ticker;
     const p = (pos[t] ||= { ticker: t, tipo: state.ativos[t]?.tipo || 'acao', qtd: 0, custo: 0, pm: 0, lucroRealizado: 0, vendas: [], compras: 0 });
     const taxas = Number(o.taxas) || 0;
+    if (o.tipo === 'desdobramento') { // desdobramento (fator > 1) ou grupamento (fator < 1): muda quantidade, mantém custo
+      const f = Number(o.fator) || 1;
+      p.qtd = p.qtd * f;
+      p.pm = p.qtd > 0 ? p.custo / p.qtd : 0;
+      continue;
+    }
     if (o.tipo === 'compra' || o.tipo === 'bonificacao') {
       if (o.tipo === 'compra') { p.primeiraCompra ||= o.data; p.ultimaCompra = o.data; }
+      p.aplicadoTotal = (p.aplicadoTotal || 0) + o.qtd * o.preco + taxas;
       p.custo += o.qtd * o.preco + taxas;
       p.qtd += o.qtd;
       p.compras += o.qtd * o.preco + taxas;
@@ -178,7 +185,8 @@ function linhaDoTempoQtd(state) {
   const ops = state.operacoes.slice().sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : (a.criadoEm || '') < (b.criadoEm || '') ? -1 : 1));
   for (const o of ops) {
     const l = (por[o.ticker] ||= { datas: [], qtds: [], q: 0 });
-    l.q += o.tipo === 'venda' ? -o.qtd : o.qtd;
+    if (o.tipo === 'desdobramento') l.q *= Number(o.fator) || 1;
+    else l.q += o.tipo === 'venda' ? -o.qtd : o.qtd;
     if (l.q < 1e-9) l.q = 0;
     if (l.datas.length && l.datas[l.datas.length - 1] === o.data) l.qtds[l.qtds.length - 1] = l.q;
     else { l.datas.push(o.data); l.qtds.push(l.q); }
@@ -582,7 +590,7 @@ export function alocacao(state, res, aporte = 0) {
     for (const s of subObjs) {
       const its = doGrupo.filter((i) => i.subclasseId === s.id);
       const wIt = pesos(its, (i) => i.meta);
-      for (const i of its) i.alvo = total * metaC * wSub.get(s) * wIt.get(i);
+      for (const i of its) { i.alvo = total * metaC * wSub.get(s) * wIt.get(i); i.pesoClasse = metaC; i.pesoSub = wSub.get(s); i.pesoItem = wIt.get(i); }
       const valor = its.reduce((x, i) => x + i.atual, 0);
       subLinhas.push({ id: s.id, nome: s.nome, meta: s.meta, pesoEfetivo: wSub.get(s), valor, itens: its });
     }
