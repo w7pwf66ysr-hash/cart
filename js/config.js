@@ -5,6 +5,7 @@ import { configPadrao } from './store.js';
 import { uid, fmtNum, fmtPct, fmtData, fmtDataHora, fmtMes, parseNum, esc, deepClone } from './util.js';
 import { toast, confirmar } from './ui.js';
 import { TIPOS_ATIVO } from './calc.js';
+import { getVal, paramsPadrao, formValuation, lerPlanilhaValuation, aplicarImportacao } from './valuation.js';
 
 let app = null;
 export const initConfig = (a) => { app = a; };
@@ -88,6 +89,23 @@ export function telaConfig() {
     <div class="botoes"><button class="btn sec" data-c="salvarIdx">Salvar</button><button class="btn" data-c="idx">Atualizar índices</button></div>
   </div>
 
+  <div class="secao-titulo">Valuation</div>
+  <div class="card" id="cfgVal">
+    ${(() => { const V = getVal(s); const pv = V.params; return `
+    <div class="pequeno muted" style="margin-bottom:10px">Parâmetros gerais dos métodos (a taxa de desconto e o CAGR podem ser alterados por ação).</div>
+    <div class="duas">${campoPct('taxaDesconto', 'Damodaran: taxa de desconto', pv.taxaDesconto)}${campoPct('cagr', 'Damodaran: CAGR do FCF', pv.cagr)}</div>
+    <div class="duas">${campoPct('perpetuidade', 'Damodaran: crescimento na perpetuidade', pv.perpetuidade)}${campoNum('graham', 'Graham: fator', pv.graham, '√(fator × LPA × VPA)')}</div>
+    <div class="duas">${campoPct('ret1', 'Barsi/Projetivo: retorno 1', pv.ret1)}${campoPct('ret2', 'Barsi/Projetivo: retorno 2', pv.ret2)}</div>
+    <div class="duas">${campoPct('ipcaMais', 'FIIs: IPCA+ (NTN-B)', pv.ipcaMais)}<div></div></div>
+    <div class="botoes"><button class="btn sec" data-c="padraoVal">Restaurar padrão</button><button class="btn" data-c="salvarVal">Salvar parâmetros</button></div>
+    <div class="kv" style="margin-top:12px"><span>Cadastrados</span><span>${Object.keys(V.acoes).length} ações · ${Object.keys(V.fiis).length} FIIs</span></div>
+    <div class="campo" style="margin-top:10px"><label>Importar planilha (ANALISEDEMERCADO.xlsx)</label><input type="file" id="arqVal" accept=".xlsx,.xlsm"><div class="ajuda">Lê as abas BD_VALUATION, Valuation (taxa e CAGR), Preço Teto FIIS e os dividendos históricos da aba Magic Number. Atualiza os indicadores e mantém as cotações e os proventos que você informou no app.</div></div>
+    <div id="prevVal"></div>
+    <div class="botoes"><button class="btn sec" data-c="novaAcaoVal">+ Ação</button><button class="btn sec" data-c="novoFiiVal">+ FII</button></div>
+    ${Object.keys(V.acoes).length ? `<label class="pequeno muted" style="font-weight:600;display:block;margin-top:14px">Ações — toque para editar</label><div class="chips" style="margin-top:6px">${Object.keys(V.acoes).sort().map((t) => `<button class="chip" data-c="editVal" data-t="${esc(t)}" data-tp="acao">${esc(t)}</button>`).join('')}</div>` : ''}
+    ${Object.keys(V.fiis).length ? `<label class="pequeno muted" style="font-weight:600;display:block;margin-top:10px">FIIs — toque para editar</label><div class="chips" style="margin-top:6px">${Object.keys(V.fiis).sort().map((t) => `<button class="chip" data-c="editVal" data-t="${esc(t)}" data-tp="fii">${esc(t)}</button>`).join('')}</div>` : ''}`; })()}
+  </div>
+
   <div class="secao-titulo">Base de dividendos</div>
   <div class="card"><div class="kv"><span>Registros</span><span>${s.baseDividendos.length}</span></div>
     <button class="btn sec" data-c="reimportarBase">Reimportar da planilha</button></div>
@@ -134,6 +152,38 @@ export function telaConfig() {
       return Object.values(st.ativos).some((a) => a.classeId === classeId && (subId == null || a.subclasseId === subId)) ||
         st.rendaFixa.some((r) => r.classeId === classeId && (subId == null || r.subclasseId === subId));
     };
+
+    let lidoVal = null, nomeVal = '';
+    raiz.querySelector('#arqVal').addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      const box = raiz.querySelector('#prevVal');
+      if (!f) return;
+      if (!window.XLSX) { box.innerHTML = '<div class="erro">Biblioteca de Excel não carregada.</div>'; return; }
+      box.innerHTML = '<div class="pequeno muted">Lendo a planilha…</div>';
+      try {
+        lidoVal = await lerPlanilhaValuation(f); nomeVal = f.name;
+        const V = getVal(store.get());
+        const nA = Object.keys(lidoVal.acoes), nF = Object.keys(lidoVal.fiis);
+        const novosA = nA.filter((t) => !V.acoes[t]).length, novosF = nF.filter((t) => !V.fiis[t]).length;
+        box.innerHTML = `<div class="card" style="background:var(--bg2)">
+          <div class="kv"><span>Ações (indicadores)</span><span>${nA.length} · ${novosA} novas</span></div>
+          <div class="kv"><span>FIIs (preço teto)</span><span>${nF.length} · ${novosF} novos</span></div>
+          <div class="kv"><span>Dividendos históricos</span><span>${Object.keys(lidoVal.divAnos).length} ativos</span></div>
+          <div class="kv"><span>IPCA+</span><span>${lidoVal.ipcaMais != null ? fmtPct(lidoVal.ipcaMais, 2) : '—'}</span></div>
+          ${lidoVal.avisos.map((a) => `<div class="erro">${esc(a)}</div>`).join('')}
+          <div class="pequeno muted" style="margin:6px 0">As cotações da planilha não são importadas: ativos fora da carteira precisam da cotação informada por você.</div>
+          <button class="btn" data-c="confirmarVal" ${nA.length + nF.length ? '' : 'disabled'}>Importar</button></div>`;
+      } catch (err) {
+        console.error(err);
+        box.innerHTML = `<div class="erro">Não foi possível ler a planilha: ${esc(err.message || String(err))}</div>`;
+      }
+    });
+    raiz.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-c="confirmarVal"]') || !lidoVal) return;
+      aplicarImportacao(lidoVal, nomeVal);
+      lidoVal = null;
+      toast('Valuation importado');
+    });
 
     raiz.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-c]');
@@ -226,6 +276,27 @@ export function telaConfig() {
           if (isNaN(a) || isNaN(m)) return toast('Valores inválidos');
           store.mutate((x) => { x.config.cdiReservaAnual = a; x.config.ipcaReservaMensal = m; }, logCfg('Índices de reserva alterados', null, { cdiReservaAnual: a, ipcaReservaMensal: m }));
           toast('Salvo');
+        } else if (cmd === 'salvarVal' || cmd === 'padraoVal') {
+          const antes = getVal(store.get()).params;
+          let novo;
+          if (cmd === 'padraoVal') {
+            if (!(await confirmar('Restaurar parâmetros?', 'Os parâmetros de valuation voltam aos valores iniciais.'))) return;
+            novo = paramsPadrao();
+          } else {
+            const p = (n) => parseNum(v('cfgVal', n)) / 100;
+            novo = { taxaDesconto: p('taxaDesconto'), cagr: p('cagr'), perpetuidade: p('perpetuidade'), graham: parseNum(v('cfgVal', 'graham')), ret1: p('ret1'), ret2: p('ret2'), ipcaMais: p('ipcaMais') };
+            if (Object.values(novo).some((x) => isNaN(x) || x < 0)) return toast('Há valores inválidos');
+            if (!(novo.ret1 > 0 && novo.ret2 > 0)) return toast('Os retornos precisam ser maiores que zero');
+            if (novo.taxaDesconto <= novo.perpetuidade) return toast('A taxa de desconto precisa ser maior que a perpetuidade');
+          }
+          store.mutate((x) => { x.valuation ||= { acoes: {}, fiis: {} }; x.valuation.params = novo; }, logCfg('Parâmetros de valuation alterados', antes, novo));
+          toast('Parâmetros salvos');
+        } else if (cmd === 'novaAcaoVal') {
+          formValuation(null, 'acao');
+        } else if (cmd === 'novoFiiVal') {
+          formValuation(null, 'fii');
+        } else if (cmd === 'editVal') {
+          formValuation(b.dataset.t, b.dataset.tp);
         } else if (cmd === 'idx') {
           await app.atualizarIndices(true);
         } else if (cmd === 'reimportarBase') {

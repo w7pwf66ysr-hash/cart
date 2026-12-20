@@ -62,6 +62,7 @@ export const estadoVazio = () => ({
   baseDividendos: [],
   cotacoesHist: {},  // TICKER -> { 'YYYY-MM-DD': preço } (importado da planilha)
   histAjustado: {},  // TICKER -> true quando a série importada é ajustada por proventos
+  valuation: { params: {}, acoes: {}, fiis: {} }, // v1.3: indicadores e dados de valuation (ver valuation.js)
   flags: {},
   log: [],
   importacoes: [],   // { id, arquivo, ts, qtdOperacoes, operacoes:[ids], ativosCriados:[tickers] }
@@ -87,6 +88,7 @@ function migrar(s) {
   out.config = { ...base.config, ...(s.config || {}) };
   out.config.aliquotas = { ...base.config.aliquotas, ...((s.config || {}).aliquotas || {}) };
   out.indices = { ...base.indices, ...(s.indices || {}) };
+  out.valuation = { params: {}, acoes: {}, fiis: {}, ...(s.valuation || {}) };
   out.baseDividendos = (out.baseDividendos || []).map((b) => (b.id ? b : { id: uid(), ...b }));
   return out;
 }

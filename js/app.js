@@ -13,12 +13,14 @@ import { initForms, menuNovo, detalheAtivo, detalheRF, formProvento, detalheIRMe
 import { initConfig, telaConfig } from './config.js';
 import { exportarCarteira, exportarIRAnual } from './export.js';
 import { initImportar, telaImportar, mesclarBase } from './importar.js';
+import { initValuation, telaValuation, abrirValuation, formValuation, formPreco } from './valuation.js';
 
 const ui = { rota: 'inicio', filtroCarteira: 'todos', abaProventos: 'lista', aporte: 0, buscaBase: '', buscaLanc: '', filtroLanc: 'todos', ticker: null, voltarTicker: null, anosProv: null, provIni: null, provFim: null, simValor: 1000, simAnos: 5 };
 const valorDe = (x) => (typeof x === 'function' ? x() : x);
 const ROTAS = {
   inicio: { titulo: 'Carteira de investimentos', tela: telaInicio },
   carteira: { titulo: 'Carteira', tela: telaCarteira },
+  valuation: { titulo: 'Valuation', tela: telaValuation },
   proventos: { titulo: 'Proventos', tela: telaProventos },
   alocacao: { titulo: 'Alocação (KRAKEN)', tela: telaAlocacao },
   mais: { titulo: 'Mais', tela: telaMais },
@@ -29,7 +31,7 @@ const ROTAS = {
   lancamentos: { titulo: 'Lançamentos', tela: telaLancamentos, voltar: 'mais' },
   ticker: { titulo: () => ui.ticker || 'Ativo', tela: telaTicker, voltar: () => ui.voltarTicker || 'carteira' },
 };
-const ABAS = [['inicio', 'Início'], ['carteira', 'Carteira'], ['proventos', 'Proventos'], ['alocacao', 'Alocação'], ['mais', 'Mais']];
+const ABAS = [['inicio', 'Início'], ['carteira', 'Carteira'], ['valuation', 'Valuation'], ['proventos', 'Proventos'], ['alocacao', 'Alocação'], ['mais', 'Mais']];
 
 let atualizando = false;
 let sincronizando = false;
@@ -378,6 +380,12 @@ const acoes = {
   provTab: (el) => { ui.abaProventos = el.dataset.v; render(); },
   ativo: (el) => abrirTicker(el.dataset.t),
   tickerDet: (el) => abrirTicker(el.dataset.t),
+  valTipo: (el) => { ui.valTipo = el.dataset.v; render(); },
+  valFiltro: (el) => { ui.valFiltro = el.dataset.v; render(); },
+  valAbrir: (el) => abrirValuation(el.dataset.t, el.dataset.tp),
+  valEditar: (el, e) => { e?.stopPropagation?.(); formValuation(el.dataset.t, el.dataset.tp, el.dataset.foco || null); },
+  valNovo: (el) => formValuation(null, el.dataset.tp),
+  valPreco: (el, e) => { e?.stopPropagation?.(); formPreco(el.dataset.t, el.dataset.tp); },
   anoAno: (el) => folhaAnoAno(el.dataset.f, el.dataset.tipo),
   ranking: (el) => folhaRanking(el.dataset.f),
   anoProv: (el) => {
@@ -460,11 +468,12 @@ function iniciar() {
   store.load();
   if (localStorage.getItem('carteira.oculto')) document.body.classList.add('oculto-valor');
   if (drive.capturarRetornoRedirect()) { drive.marcarAutorizado(); setTimeout(() => toast('Conectado ao Google Drive'), 300); }
-  const appCtx = { forms: formsMod, garantirIndices, resumoUsoBrapi, buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
+  const appCtx = { abrirTicker, forms: formsMod, garantirIndices, resumoUsoBrapi, buscarCotacao, resumo: calcularResumo, atualizar, atualizarIndices, sincronizar, conectarDrive, importarBase, render };
   initForms(appCtx);
   initConfig(appCtx);
   initImportar(appCtx);
   initDetalhes(appCtx);
+  initValuation(appCtx);
 
   store.subscribe((s, info) => {
     // não redesenha Configurações em mudanças automáticas (não perder o que está sendo digitado)

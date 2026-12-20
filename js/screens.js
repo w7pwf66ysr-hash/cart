@@ -304,7 +304,7 @@ export function telaMais() {
       <div class="menu-item" data-action="exportar"><div class="ic">${ICONES.exportar}</div><div class="tx">Exportar para Excel<small>Posição atual, lançamentos, IR e histórico (.xlsx)</small></div><span class="seta">›</span></div>
       ${item('config', 'config', 'Configurações', 'Google Drive, cotações, alíquotas, classes')}
     </div>
-    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.2.2</div>`,
+    <div class="pequeno muted" style="text-align:center;margin-top:18px">Carteira de investimentos · v1.3</div>`,
   };
 }
 

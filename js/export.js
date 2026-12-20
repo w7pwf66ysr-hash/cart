@@ -1,4 +1,5 @@
 // Exportação para Excel (.xlsx) com SheetJS (carregado em vendor/xlsx.mini.min.js)
+import { linhasExportacao } from './valuation.js';
 import { posicoes, calcularProventos, avaliarRF, apuracaoIR, relatorioAnual, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, INDEXADORES } from './calc.js';
 import { fmtDataHora, fmtDataHoraCompleta, hojeISO } from './util.js';
 
@@ -59,6 +60,8 @@ export function exportarCarteira(state, res) {
   aba(wb, 'Renda fixa', linhasRF, [18, 16, 20, 7, 11, 11, 13, 11, 11, 12, 12, 10, 12]);
 
   aba(wb, 'IR mensal (DARF)', linhasIR(apuracaoIR(state, hoje)), [9, 14, 14, 9, 12, 12, 12, 12, 12, 10, 12, 14, 12, 12, 10]);
+
+  aba(wb, 'Valuation', linhasExportacao(state, res), [10, 9, 9, 10, 10, 10, 11, 11, 9, 10, 10, 11, 11, 11, 7, 7, 7, 8, 8, 8, 8, 10, 10, 10]);
 
   aba(wb, 'Histórico de alterações', [
     ['Data/hora', 'Ação', 'Item', 'Descrição', 'Antes', 'Depois'],

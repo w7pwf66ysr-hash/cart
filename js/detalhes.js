@@ -5,6 +5,7 @@ import { abrirFolha, grafico } from './ui.js';
 import { posicoes, TIPOS_ATIVO, TIPOS_PROVENTO, TIPOS_OPERACAO, cdiMes, dividendosPorCota12m } from './calc.js';
 import { serie, acumulado, anoAno, retornosPorCota, simular } from './perf.js';
 import { itensCarteira, filtrarItens, FILTROS } from './carteira.js';
+import { cardValuation } from './valuation.js';
 
 const cls = (v) => (v > 0.0000001 ? 'pos' : v < -0.0000001 ? 'neg' : '');
 const sinal = (v) => (v > 0 ? '+' : '');
@@ -107,6 +108,7 @@ export function telaTicker(ctx) {
   </div>
   <div class="botoes"><button class="btn sec" data-tk="compra">Comprar</button><button class="btn sec" data-tk="venda">Vender</button></div>
   <div class="botoes"><button class="btn sec" data-tk="provento">Lançar provento</button><button class="btn sec" data-tk="editar">Editar ativo</button></div>
+  ${cardValuation(state, res, t, hoje)}
 
   <div class="secao-titulo">Proventos recebidos por mês</div><div class="card"><div class="grafico"><canvas id="gTkProv"></canvas></div></div>
   <div class="secao-titulo">Variação mensal da cotação</div><div class="card"><div class="grafico"><canvas id="gTkVar"></canvas></div><div class="pequeno muted" id="avTkVar"></div></div>
